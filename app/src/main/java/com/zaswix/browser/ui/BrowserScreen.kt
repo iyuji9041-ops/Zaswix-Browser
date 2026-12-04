@@ -80,6 +80,7 @@ import com.zaswix.browser.engine.TabCrashState
 import com.zaswix.browser.model.OmniboxInputParser
 import com.zaswix.browser.ui.components.BookmarksSheet
 import com.zaswix.browser.ui.components.ContextMenuSheet
+import com.zaswix.browser.ui.components.CustomiseHomepageSheet
 import com.zaswix.browser.ui.components.DetectedMediaSheet
 import com.zaswix.browser.ui.components.DownloadsSheet
 import com.zaswix.browser.ui.components.ExportBackupPassphraseDialog
@@ -87,10 +88,11 @@ import com.zaswix.browser.ui.components.ExtensionPopupSheet
 import com.zaswix.browser.ui.components.ExtensionPromptDialog
 import com.zaswix.browser.ui.components.ImportBackupPassphraseDialog
 import com.zaswix.browser.ui.components.ExtensionsSheet
+import com.zaswix.browser.ui.components.FenixDownloadsScreen
+import com.zaswix.browser.ui.components.FenixMenuBottomSheet
+import com.zaswix.browser.ui.components.FenixTabsScreen
 import com.zaswix.browser.ui.components.FindInPageBar
-import com.zaswix.browser.ui.components.FirefoxDownloadsSheet
 import com.zaswix.browser.ui.components.FirefoxStartPage
-import com.zaswix.browser.ui.components.FirefoxTabsTraySheet
 import com.zaswix.browser.ui.components.FirefoxToolbarBar
 import com.zaswix.browser.ui.components.FloatingBottomBar
 import com.zaswix.browser.ui.components.FloatingMediaDownloadButton
@@ -143,6 +145,7 @@ fun BrowserScreen(
 
     var isEditingUrl by rememberSaveable { mutableStateOf(false) }
     var firefoxEditTriggerToken by remember { mutableIntStateOf(0) }
+    var showFenixMenu by remember { mutableStateOf(false) }
     val isFirefoxUi = uiState.preferences.firefoxUiEnabled
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -327,6 +330,7 @@ fun BrowserScreen(
 
     // Predictive back gesture priority chain
     val shouldInterceptBack = isFullScreen ||
+        showFenixMenu ||
         uiState.activeExtensionPopup != null ||
         findInPage.isVisible ||
         isEditingUrl ||
@@ -339,6 +343,7 @@ fun BrowserScreen(
     BackHandler(enabled = shouldInterceptBack) {
         when {
             isFullScreen -> viewModel.exitFullScreen()
+            showFenixMenu -> showFenixMenu = false
             uiState.activeExtensionPopup != null -> viewModel.closeExtensionPopup()
             findInPage.isVisible -> viewModel.closeFindInPage()
             isEditingUrl -> {
@@ -363,18 +368,34 @@ fun BrowserScreen(
         if (!showWebViewport) {
             if (isFirefoxUi) {
                 FirefoxStartPage(
+                    mozillaCore = viewModel.mozillaCore,
+                    preferences = uiState.preferences,
                     bookmarks = uiState.bookmarks,
+                    tabCount = uiState.tabsState.tabs.size,
                     isPrivateTab = activeTab?.isPrivate == true,
-                    downloadCount = uiState.downloads.size,
-                    onTapSearch = { firefoxEditTriggerToken += 1 },
+                    onTapSearch = {
+                        isEditingUrl = true
+                        firefoxEditTriggerToken += 1
+                    },
+                    onSelectSearchEngine = { engine -> viewModel.selectSearchEngine(engine) },
                     onOpenUrl = { url -> viewModel.loadUrl(url) },
-                    onNewPrivateTab = { viewModel.createNewTab(isPrivate = true) },
-                    onOpenDownloads = { viewModel.openModal(ActiveModal.DOWNLOADS) },
-                    onOpenExtensions = { viewModel.openModal(ActiveModal.EXTENSIONS) },
+                    onNewPrivateTab = {
+                        val nextPrivate = !(activeTab?.isPrivate == true)
+                        viewModel.createNewTab(isPrivate = nextPrivate)
+                    },
+                    onOpenTabs = { viewModel.openModal(ActiveModal.TAB_SWITCHER) },
+                    onOpenMenu = { showFenixMenu = true },
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
-                StartPage(modifier = Modifier.fillMaxSize())
+                StartPage(
+                    modifier = Modifier.fillMaxSize(),
+                    mozillaCore = viewModel.mozillaCore,
+                    shortcuts = uiState.preferences.homepageShortcuts,
+                    showShortcuts = uiState.preferences.homepageShortcutsEnabled,
+                    onOpenUrl = { url -> viewModel.loadUrl(url) },
+                    onCustomiseHomepage = { viewModel.openModal(ActiveModal.CUSTOMIZE_HOME) },
+                )
             }
             if (!isFullScreen && activeTab != null && activeTab.crashState != TabCrashState.NONE) {
                 TabCrashRecoveryOverlay(
@@ -565,58 +586,35 @@ fun BrowserScreen(
                         modifier = Modifier.align(Alignment.BottomCenter),
                     )
                 } else if (isFirefoxUi) {
-                    FirefoxToolbarBar(
-                        mozillaCore = viewModel.mozillaCore,
-                        activeTab = activeTab,
-                        isDarkReaderEnabled = uiState.preferences.darkReaderEnabled,
-                        isBookmarked = uiState.isCurrentPageBookmarked,
-                        extensionCount = uiState.installedExtensions.size,
-                        suggestions = omniboxSuggestions,
-                        isEditingUrl = isEditingUrl,
-                        editTriggerToken = firefoxEditTriggerToken,
-                        onEditingUrlChanged = { editing ->
-                            isEditingUrl = editing
-                            if (!editing) {
+                    if (showWebViewport || isEditingUrl) {
+                        FirefoxToolbarBar(
+                            mozillaCore = viewModel.mozillaCore,
+                            activeTab = activeTab,
+                            suggestions = omniboxSuggestions,
+                            isEditingUrl = isEditingUrl,
+                            editTriggerToken = firefoxEditTriggerToken,
+                            onEditingUrlChanged = { editing ->
+                                isEditingUrl = editing
+                                if (!editing) {
+                                    viewModel.clearOmniboxSuggestions()
+                                }
+                            },
+                            onQueryChanged = { query -> viewModel.onOmniboxQueryChanged(query) },
+                            onSelectSuggestion = { suggestion ->
+                                isEditingUrl = false
                                 viewModel.clearOmniboxSuggestions()
-                            }
-                        },
-                        onQueryChanged = { query -> viewModel.onOmniboxQueryChanged(query) },
-                        onSelectSuggestion = { suggestion ->
-                            isEditingUrl = false
-                            viewModel.clearOmniboxSuggestions()
-                            if (suggestion.kind == SuggestionKind.WEB_SEARCH) {
-                                viewModel.submitOmnibox(suggestion.actionValue)
-                            } else {
-                                viewModel.loadUrl(suggestion.actionValue)
-                            }
-                        },
-                        onSubmitUrl = { input -> viewModel.submitOmnibox(input) },
-                        onBack = { viewModel.goBack() },
-                        onForward = { viewModel.goForward() },
-                        onReloadOrStop = { viewModel.reloadOrStop() },
-                        onNewTab = { viewModel.createNewTab(isPrivate = false) },
-                        onNewIncognitoTab = { viewModel.createNewTab(isPrivate = true) },
-                        onToggleBookmark = { viewModel.toggleBookmarkForCurrentTab() },
-                        onOpenBookmarks = { viewModel.openModal(ActiveModal.BOOKMARKS) },
-                        onOpenHistory = { viewModel.openModal(ActiveModal.HISTORY) },
-                        onOpenDownloads = { viewModel.openModal(ActiveModal.DOWNLOADS) },
-                        onOpenExtensions = { viewModel.openModal(ActiveModal.EXTENSIONS) },
-                        onOpenFindInPage = { viewModel.openFindInPage() },
-                        onToggleDesktopMode = { viewModel.toggleDesktopMode() },
-                        onToggleDarkReader = { viewModel.toggleDarkReader() },
-                        onToggleReadingMode = { viewModel.toggleReadingMode() },
-                        onSaveAsPdf = { viewModel.saveActivePageAsPdf() },
-                        onShareUrl = {
-                            val url = activeTab?.url.orEmpty()
-                            if (url.isNotBlank() && activeTab?.isBlank == false) {
-                                shareUrl(context, activeTab.title.orEmpty(), url)
-                            }
-                        },
-                        onOpenSettings = { viewModel.openModal(ActiveModal.SETTINGS) },
-                        onOpenTabs = { viewModel.openModal(ActiveModal.TAB_SWITCHER) },
-                        onToggleFirefoxUi = { enabled -> viewModel.setFirefoxUiEnabled(enabled) },
-                        modifier = Modifier.align(Alignment.BottomCenter),
-                    )
+                                if (suggestion.kind == SuggestionKind.WEB_SEARCH) {
+                                    viewModel.submitOmnibox(suggestion.actionValue)
+                                } else {
+                                    viewModel.loadUrl(suggestion.actionValue)
+                                }
+                            },
+                            onSubmitUrl = { input -> viewModel.submitOmnibox(input) },
+                            onOpenTabs = { viewModel.openModal(ActiveModal.TAB_SWITCHER) },
+                            onOpenFenixMenu = { showFenixMenu = true },
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                        )
+                    }
                 } else {
                     FloatingBottomBar(
                         activeTab = activeTab,
@@ -670,6 +668,37 @@ fun BrowserScreen(
                     )
                 }
             }
+        }
+
+        if (uiState.activeModal == ActiveModal.DOWNLOADS) {
+            FenixDownloadsScreen(
+                mozillaCore = viewModel.mozillaCore,
+                downloads = uiState.downloads,
+                onDismiss = { viewModel.dismissModal() },
+                onOpenSettings = { viewModel.openModal(ActiveModal.SETTINGS) },
+                onOpenDownload = { viewModel.openDownload(it) },
+                onShareDownload = { viewModel.shareDownload(it) },
+                onPauseDownload = { viewModel.pauseDownload(it) },
+                onResumeDownload = { viewModel.resumeDownload(it) },
+                onCancelDownload = { viewModel.cancelDownload(it) },
+                onRetryDownload = { viewModel.retryDownload(it) },
+                onRemoveDownload = { viewModel.removeDownload(it) },
+                onClearCompleted = { viewModel.clearDownloads() },
+            )
+        } else if (uiState.activeModal == ActiveModal.TAB_SWITCHER && isFirefoxUi) {
+            FenixTabsScreen(
+                mozillaCore = viewModel.mozillaCore,
+                tabs = uiState.tabsState.tabs,
+                groups = uiState.tabsState.groups,
+                activeTabId = uiState.tabsState.activeTabId,
+                onDismiss = { viewModel.dismissModal() },
+                onSelectTab = { viewModel.selectTab(it) },
+                onCloseTab = { viewModel.closeTab(it) },
+                onNewTab = { viewModel.createNewTab(isPrivate = false) },
+                onNewIncognitoTab = { viewModel.createNewTab(isPrivate = true) },
+                onCloseAllInSection = { privateOnly -> viewModel.closeTabsByPrivacy(privateOnly) },
+                onRequestShredData = { viewModel.openModal(ActiveModal.SHRED_CONFIRM) },
+            )
         }
     }
 
@@ -786,18 +815,7 @@ fun BrowserScreen(
         }
 
         ActiveModal.TAB_SWITCHER -> {
-            if (isFirefoxUi) {
-                FirefoxTabsTraySheet(
-                    tabs = uiState.tabsState.tabs,
-                    activeTabId = uiState.tabsState.activeTabId,
-                    onDismiss = { viewModel.dismissModal() },
-                    onSelectTab = { viewModel.selectTab(it) },
-                    onCloseTab = { viewModel.closeTab(it) },
-                    onNewTab = { viewModel.createNewTab(isPrivate = false) },
-                    onNewIncognitoTab = { viewModel.createNewTab(isPrivate = true) },
-                    onRequestShredData = { viewModel.openModal(ActiveModal.SHRED_CONFIRM) },
-                )
-            } else {
+            if (!isFirefoxUi) {
                 TabSwitcherSheet(
                     tabs = uiState.tabsState.tabs,
                     groups = uiState.tabsState.groups,
@@ -861,21 +879,8 @@ fun BrowserScreen(
             )
         }
 
-        ActiveModal.DOWNLOADS -> {
-            FirefoxDownloadsSheet(
-                mozillaCore = viewModel.mozillaCore,
-                downloads = uiState.downloads,
-                onDismiss = { viewModel.dismissModal() },
-                onOpenDownload = { viewModel.openDownload(it) },
-                onShareDownload = { viewModel.shareDownload(it) },
-                onPauseDownload = { viewModel.pauseDownload(it) },
-                onResumeDownload = { viewModel.resumeDownload(it) },
-                onCancelDownload = { viewModel.cancelDownload(it) },
-                onRetryDownload = { viewModel.retryDownload(it) },
-                onRemoveDownload = { viewModel.removeDownload(it) },
-                onClearCompleted = { viewModel.clearDownloads() },
-            )
-        }
+        // Rendered full-screen inside BrowserScreen's root Box above
+        ActiveModal.DOWNLOADS -> Unit
 
         ActiveModal.SETTINGS -> {
             SettingsSheet(
@@ -1067,7 +1072,60 @@ fun BrowserScreen(
             )
         }
 
+        ActiveModal.CUSTOMIZE_HOME -> {
+            CustomiseHomepageSheet(
+                mozillaCore = viewModel.mozillaCore,
+                preferences = uiState.preferences,
+                onDismiss = { viewModel.dismissModal() },
+                onToggleShortcuts = { viewModel.setHomepageShortcutsEnabled(it) },
+                onToggleProtectionBadge = { viewModel.setHomepageProtectionBadgeEnabled(it) },
+                onAddShortcut = { title, url -> viewModel.addHomepageShortcut(title, url) },
+                onRemoveShortcut = { id -> viewModel.removeHomepageShortcut(id) },
+                onResetShortcuts = { viewModel.resetHomepageShortcuts() },
+            )
+        }
+
         ActiveModal.NONE -> Unit
+    }
+
+    if (showFenixMenu) {
+        FenixMenuBottomSheet(
+            activeTab = activeTab,
+            isDefaultBrowser = uiState.isDefaultBrowser,
+            isBookmarked = uiState.isCurrentPageBookmarked,
+            isDarkReaderEnabled = uiState.preferences.darkReaderEnabled,
+            isFirefoxUiEnabled = uiState.preferences.firefoxUiEnabled,
+            extensionCount = uiState.installedExtensions.size,
+            downloadCount = uiState.downloads.size,
+            onDismiss = { showFenixMenu = false },
+            onSetDefaultBrowser = {
+                val intent = DefaultBrowserHelper.createRequestDefaultBrowserIntent(context)
+                runCatching { defaultBrowserLauncher.launch(intent) }
+            },
+            onBack = { viewModel.goBack() },
+            onForward = { viewModel.goForward() },
+            onReloadOrStop = { viewModel.reloadOrStop() },
+            onToggleBookmark = { viewModel.toggleBookmarkForCurrentTab() },
+            onShareUrl = {
+                val url = activeTab?.url.orEmpty()
+                if (url.isNotBlank() && activeTab?.isBlank == false) {
+                    shareUrl(context, activeTab.title.orEmpty(), url)
+                }
+            },
+            onOpenExtensions = { viewModel.openModal(ActiveModal.EXTENSIONS) },
+            onOpenHistory = { viewModel.openModal(ActiveModal.HISTORY) },
+            onOpenBookmarks = { viewModel.openModal(ActiveModal.BOOKMARKS) },
+            onOpenDownloads = { viewModel.openModal(ActiveModal.DOWNLOADS) },
+            onOpenPasswords = { viewModel.openModal(ActiveModal.PASSWORDS) },
+            onOpenCustomiseHomepage = { viewModel.openModal(ActiveModal.CUSTOMIZE_HOME) },
+            onToggleDesktopMode = { viewModel.toggleDesktopMode() },
+            onToggleReadingMode = { viewModel.toggleReadingMode() },
+            onToggleDarkReader = { viewModel.toggleDarkReader() },
+            onOpenFindInPage = { viewModel.openFindInPage() },
+            onSaveAsPdf = { viewModel.saveActivePageAsPdf() },
+            onToggleFirefoxUi = { enabled -> viewModel.setFirefoxUiEnabled(enabled) },
+            onOpenSettings = { viewModel.openModal(ActiveModal.SETTINGS) },
+        )
     }
 
     // Interactive WebExtension popup sheet (hosts GeckoView for uBlock Origin, etc.)

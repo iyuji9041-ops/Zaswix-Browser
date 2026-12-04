@@ -460,4 +460,35 @@
     <string name="firefox_tabs_title">Firefox Tabs</string>
     <string name="firefox_tabs_normal">Tabs (%1$d)</string>
     <string name="firefox_tabs_private">Private (%1$d)</string>
+
+    <!-- Fenix Home, 3-Dot Menu, Customise Homepage, Downloads & Tabs UI -->
+    <string name="fenix_search_placeholder">Search</string>
+    <string name="fenix_show_all">Show all</string>
+    <string name="fenix_show_less">Show less</string>
+    <string name="fenix_protected_badge">You\'re protected</string>
+    <string name="fenix_private_mode_toggle">Toggle Private Mode</string>
+    <string name="fenix_menu_default_title">Make Zaswix your default</string>
+    <string name="fenix_menu_default_subtitle">Fast, private, and made for you.</string>
+    <string name="fenix_menu_default_active_title">Zaswix Firefox UI</string>
+    <string name="fenix_menu_default_active_subtitle">Gecko Engine • yt-dlp + FFmpeg Ready</string>
+    <string name="fenix_menu_passwords">Passwords</string>
+    <string name="fenix_menu_customise_home">Customise homepage</string>
+    <string name="fenix_customise_title">Customise homepage</string>
+    <string name="fenix_customise_shortcuts">Shortcuts</string>
+    <string name="fenix_customise_shortcuts_desc">Show site logos on homepage</string>
+    <string name="fenix_customise_protection">Protection status badge</string>
+    <string name="fenix_customise_protection_desc">Show \"You\'re protected\" pill on homepage</string>
+    <string name="fenix_customise_add_shortcut">Add shortcut</string>
+    <string name="fenix_customise_shortcut_title">Name</string>
+    <string name="fenix_customise_shortcut_url">URL (e.g. youtube.com)</string>
+    <string name="fenix_customise_reset_defaults">Reset to defaults</string>
+    <string name="fenix_downloads_header">Downloads</string>
+    <string name="fenix_downloads_empty_title">No downloads yet</string>
+    <string name="fenix_downloads_empty_subtitle">Files you download will appear here.</string>
+    <string name="fenix_tabs_search_hint">Search tabs</string>
+    <string name="fenix_tabs_close_all">Close all tabs</string>
+    <string name="fenix_tabs_collections_title">Collections</string>
+    <string name="fenix_tabs_collections_empty">No tab groups yet. Long-press any tab or create a group below.</string>
+    <string name="fenix_tabs_synced_title">Local Privacy Mode</string>
+    <string name="fenix_tabs_synced_desc">Zaswix keeps all tabs, history, and encrypted logins strictly on your device with zero cloud sync accounts.</string>
 </resources>

@@ -1,6 +1,7 @@
 package com.zaswix.browser.mozilla
 
 import android.content.Context
+import android.net.Uri
 import android.os.Environment
 import com.zaswix.browser.data.DownloadRecord
 import com.zaswix.browser.data.DownloadStatus
@@ -13,6 +14,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import mozilla.components.browser.domains.autocomplete.ShippedDomainsProvider
 import mozilla.components.browser.engine.gecko.GeckoEngine
 import mozilla.components.browser.engine.gecko.fetch.GeckoViewFetchClient
+import mozilla.components.browser.icons.BrowserIcons
+import mozilla.components.browser.icons.IconRequest
 import mozilla.components.browser.state.action.ContentAction
 import mozilla.components.browser.state.action.DownloadAction
 import mozilla.components.browser.state.action.TabListAction
@@ -72,6 +75,13 @@ class MozillaComponentsCore(context: Context) {
         ShippedDomainsProvider().also { provider ->
             runCatching { provider.initialize(appContext) }
         }
+    }
+
+    val icons: BrowserIcons by lazy {
+        BrowserIcons(
+            context = appContext,
+            httpClient = client,
+        )
     }
 
     private val _downloadExtras = MutableStateFlow<Map<String, DownloadExtraMetadata>>(emptyMap())
@@ -242,6 +252,62 @@ class MozillaComponentsCore(context: Context) {
                 private = record.isPrivate,
                 createdTime = record.createdAt,
                 etag = record.etag.takeIf { it.isNotBlank() },
+            )
+        }
+
+        fun buildIconRequest(
+            url: String,
+            isPrivate: Boolean = false,
+            size: IconRequest.Size = IconRequest.Size.LAUNCHER,
+        ): IconRequest {
+            val parsed = runCatching { Uri.parse(url) }.getOrNull()
+            val scheme = parsed?.scheme?.takeIf {
+                it.equals("https", ignoreCase = true) || it.equals("http", ignoreCase = true)
+            } ?: "https"
+            val host = parsed?.host?.trim()?.takeIf { it.isNotBlank() }
+            val resources = buildList {
+                if (host != null) {
+                    val baseOrigin = "$scheme://$host"
+                    add(
+                        IconRequest.Resource(
+                            url = "$baseOrigin/apple-touch-icon.png",
+                            type = IconRequest.Resource.Type.APPLE_TOUCH_ICON,
+                        ),
+                    )
+                    add(
+                        IconRequest.Resource(
+                            url = "$baseOrigin/favicon.ico",
+                            type = IconRequest.Resource.Type.FAVICON,
+                        ),
+                    )
+                    val desktopHost = when {
+                        host.startsWith("en.m.", ignoreCase = true) -> "en.${host.substring(5)}"
+                        host.startsWith("m.", ignoreCase = true) -> "www.${host.substring(2)}"
+                        else -> null
+                    }
+                    if (desktopHost != null && !desktopHost.equals(host, ignoreCase = true)) {
+                        val desktopOrigin = "$scheme://$desktopHost"
+                        add(
+                            IconRequest.Resource(
+                                url = "$desktopOrigin/apple-touch-icon.png",
+                                type = IconRequest.Resource.Type.APPLE_TOUCH_ICON,
+                            ),
+                        )
+                        add(
+                            IconRequest.Resource(
+                                url = "$desktopOrigin/favicon.ico",
+                                type = IconRequest.Resource.Type.FAVICON,
+                            ),
+                        )
+                    }
+                }
+            }
+            return IconRequest(
+                url = url,
+                size = size,
+                resources = resources,
+                isPrivate = isPrivate,
+                waitOnNetworkLoad = true,
             )
         }
     }

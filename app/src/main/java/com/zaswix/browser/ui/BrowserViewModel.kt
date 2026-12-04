@@ -96,6 +96,7 @@ enum class ActiveModal {
     SHRED_CONFIRM,
     INSTALL_WEBAPP,
     DETECTED_MEDIA,
+    CUSTOMIZE_HOME,
 }
 
 data class BrowserUiState(
@@ -811,6 +812,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         tabManager.closeTab(tabId)
     }
 
+    fun closeTabsByPrivacy(privateOnly: Boolean) {
+        clearOmniboxSuggestions()
+        val ids = tabManager.state.value.tabs
+            .filter { it.isPrivate == privateOnly }
+            .map { it.id }
+        ids.forEach { tabManager.closeTab(it) }
+    }
+
     fun createTabGroup(name: String, color: Long, initialTabId: String? = null) {
         tabManager.createGroup(name = name, color = color, initialTabId = initialTabId)
     }
@@ -1299,6 +1308,36 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun toggleFirefoxUi() {
         setFirefoxUiEnabled(!preferencesFlow.value.firefoxUiEnabled)
+    }
+
+    fun setHomepageShortcutsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesStore.setHomepageShortcutsEnabled(enabled)
+        }
+    }
+
+    fun setHomepageProtectionBadgeEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesStore.setHomepageProtectionBadgeEnabled(enabled)
+        }
+    }
+
+    fun addHomepageShortcut(title: String, rawUrl: String) {
+        viewModelScope.launch {
+            preferencesStore.addHomepageShortcut(title, rawUrl)
+        }
+    }
+
+    fun removeHomepageShortcut(id: String) {
+        viewModelScope.launch {
+            preferencesStore.removeHomepageShortcut(id)
+        }
+    }
+
+    fun resetHomepageShortcuts() {
+        viewModelScope.launch {
+            preferencesStore.resetHomepageShortcuts()
+        }
     }
 
     fun saveActivePageAsPdf() {

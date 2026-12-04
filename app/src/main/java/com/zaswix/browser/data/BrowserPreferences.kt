@@ -12,7 +12,9 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.zaswix.browser.model.SearchEngine
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 
 private val Context.browserPreferencesDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "zaswix_browser_prefs",
@@ -87,6 +89,12 @@ enum class DohProvider(
     }
 }
 
+data class HomepageShortcut(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String,
+    val url: String,
+)
+
 data class PrivacyPreferences(
     val searchEngine: SearchEngine = SearchEngine.DUCKDUCKGO,
     val httpsOnlyEnabled: Boolean = true,
@@ -105,6 +113,9 @@ data class PrivacyPreferences(
     val backgroundPlaybackEnabled: Boolean = true,
     val textSizePercent: Int = 100,
     val firefoxUiEnabled: Boolean = false,
+    val homepageShortcutsEnabled: Boolean = true,
+    val homepageProtectionBadgeEnabled: Boolean = true,
+    val homepageShortcuts: List<HomepageShortcut> = BrowserPreferences.DEFAULT_HOMEPAGE_SHORTCUTS,
     val siteSettingsByHost: Map<String, SiteSettings> = emptyMap(),
 ) {
     fun siteSettingsFor(urlOrHost: String): SiteSettings {
@@ -135,6 +146,9 @@ class BrowserPreferences(context: Context) {
         val BACKGROUND_PLAYBACK = booleanPreferencesKey("media_background_playback")
         val TEXT_SIZE_PERCENT = androidx.datastore.preferences.core.intPreferencesKey("global_text_size_percent")
         val FIREFOX_UI_ENABLED = booleanPreferencesKey("firefox_ui_enabled")
+        val HOMEPAGE_SHORTCUTS_ENABLED = booleanPreferencesKey("homepage_shortcuts_enabled")
+        val HOMEPAGE_PROTECTION_BADGE_ENABLED = booleanPreferencesKey("homepage_protection_badge_enabled")
+        val HOMEPAGE_SHORTCUTS_JSON = stringPreferencesKey("homepage_shortcuts_json")
         val SITE_SETTINGS_JSON = stringPreferencesKey("site_settings_json")
     }
 
@@ -163,6 +177,9 @@ class BrowserPreferences(context: Context) {
             backgroundPlaybackEnabled = prefs[Keys.BACKGROUND_PLAYBACK] ?: true,
             textSizePercent = (prefs[Keys.TEXT_SIZE_PERCENT] ?: 100).coerceIn(75, 200),
             firefoxUiEnabled = prefs[Keys.FIREFOX_UI_ENABLED] ?: false,
+            homepageShortcutsEnabled = prefs[Keys.HOMEPAGE_SHORTCUTS_ENABLED] ?: true,
+            homepageProtectionBadgeEnabled = prefs[Keys.HOMEPAGE_PROTECTION_BADGE_ENABLED] ?: true,
+            homepageShortcuts = parseHomepageShortcuts(prefs[Keys.HOMEPAGE_SHORTCUTS_JSON]),
             siteSettingsByHost = parseSiteSettingsMap(prefs[Keys.SITE_SETTINGS_JSON]),
         )
     }
@@ -238,6 +255,44 @@ class BrowserPreferences(context: Context) {
         }
     }
 
+    suspend fun setHomepageShortcutsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.HOMEPAGE_SHORTCUTS_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setHomepageProtectionBadgeEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.HOMEPAGE_PROTECTION_BADGE_ENABLED] = enabled
+        }
+    }
+
+    suspend fun addHomepageShortcut(title: String, rawUrl: String) {
+        val cleanUrl = sanitizeShortcutUrl(rawUrl) ?: return
+        val cleanTitle = title.trim().ifEmpty { normalizeSiteHost(cleanUrl).ifEmpty { cleanUrl } }
+        dataStore.edit { prefs ->
+            val current = parseHomepageShortcuts(prefs[Keys.HOMEPAGE_SHORTCUTS_JSON]).toMutableList()
+            if (current.none { it.url.equals(cleanUrl, ignoreCase = true) }) {
+                current.add(HomepageShortcut(title = cleanTitle, url = cleanUrl))
+                prefs[Keys.HOMEPAGE_SHORTCUTS_JSON] = encodeHomepageShortcuts(current)
+            }
+        }
+    }
+
+    suspend fun removeHomepageShortcut(id: String) {
+        dataStore.edit { prefs ->
+            val current = parseHomepageShortcuts(prefs[Keys.HOMEPAGE_SHORTCUTS_JSON])
+            val updated = current.filterNot { it.id == id }
+            prefs[Keys.HOMEPAGE_SHORTCUTS_JSON] = encodeHomepageShortcuts(updated)
+        }
+    }
+
+    suspend fun resetHomepageShortcuts() {
+        dataStore.edit { prefs ->
+            prefs.remove(Keys.HOMEPAGE_SHORTCUTS_JSON)
+        }
+    }
+
     suspend fun setMediaDownloadButtonEnabled(enabled: Boolean) {
         dataStore.edit { prefs ->
             prefs[Keys.MEDIA_BUTTON_ENABLED] = enabled
@@ -310,6 +365,65 @@ class BrowserPreferences(context: Context) {
     }
 
     companion object {
+        val DEFAULT_HOMEPAGE_SHORTCUTS: List<HomepageShortcut> = listOf(
+            HomepageShortcut(id = "default_youtube", title = "YouTube", url = "https://m.youtube.com"),
+            HomepageShortcut(id = "default_duckduckgo", title = "DuckDuckGo", url = "https://duckduckgo.com"),
+            HomepageShortcut(id = "default_google", title = "Google", url = "https://www.google.com"),
+            HomepageShortcut(id = "default_wikipedia", title = "Wikipedia", url = "https://en.m.wikipedia.org"),
+            HomepageShortcut(id = "default_github", title = "GitHub", url = "https://github.com"),
+            HomepageShortcut(id = "default_bing", title = "Bing", url = "https://www.bing.com"),
+            HomepageShortcut(id = "default_amazon", title = "Amazon", url = "https://www.amazon.com"),
+            HomepageShortcut(id = "default_reddit", title = "Reddit", url = "https://www.reddit.com"),
+        )
+
+        internal fun parseHomepageShortcuts(rawJson: String?): List<HomepageShortcut> {
+            if (rawJson == null) return DEFAULT_HOMEPAGE_SHORTCUTS
+            val trimmed = rawJson.trim()
+            if (trimmed.isEmpty()) return emptyList()
+            return runCatching {
+                val arr = JSONArray(trimmed)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val url = sanitizeShortcutUrl(obj.optString("url")) ?: continue
+                        val id = obj.optString("id").trim().ifEmpty { UUID.randomUUID().toString() }
+                        val title = obj.optString("title").trim().ifEmpty {
+                            normalizeSiteHost(url).ifEmpty { url }
+                        }
+                        add(HomepageShortcut(id = id, title = title, url = url))
+                    }
+                }
+            }.getOrDefault(DEFAULT_HOMEPAGE_SHORTCUTS)
+        }
+
+        internal fun encodeHomepageShortcuts(items: List<HomepageShortcut>): String {
+            val arr = JSONArray()
+            items.forEach { item ->
+                arr.put(
+                    JSONObject()
+                        .put("id", item.id)
+                        .put("title", item.title)
+                        .put("url", item.url),
+                )
+            }
+            return arr.toString()
+        }
+
+        private fun sanitizeShortcutUrl(rawUrl: String): String? {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isEmpty()) return null
+            val candidate = if (trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("https://", ignoreCase = true)
+            ) {
+                trimmed
+            } else {
+                "https://$trimmed"
+            }
+            val parsed = runCatching { Uri.parse(candidate) }.getOrNull() ?: return null
+            val host = parsed.host?.trim().orEmpty()
+            return if (host.isNotEmpty()) candidate else null
+        }
+
         internal fun parseSiteSettingsMap(rawJson: String?): Map<String, SiteSettings> {
             if (rawJson.isNullOrBlank()) return emptyMap()
             return runCatching {

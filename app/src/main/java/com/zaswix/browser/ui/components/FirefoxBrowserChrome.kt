@@ -1,6 +1,5 @@
 package com.zaswix.browser.ui.components
 
-import android.text.format.Formatter
 import android.view.ContextThemeWrapper
 import android.view.ViewGroup
 import androidx.appcompat.content.res.AppCompatResources
@@ -10,7 +9,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,110 +16,88 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.DeleteSweep
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Extension
-import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NorthWest
-import androidx.compose.material.icons.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Public
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.zaswix.browser.R
 import com.zaswix.browser.data.BookmarkItem
-import com.zaswix.browser.data.DownloadRecord
-import com.zaswix.browser.data.DownloadStatus
+import com.zaswix.browser.data.HomepageShortcut
+import com.zaswix.browser.data.PrivacyPreferences
 import com.zaswix.browser.engine.BrowserTab
 import com.zaswix.browser.engine.OmniboxSuggestion
 import com.zaswix.browser.engine.SuggestionKind
 import com.zaswix.browser.model.OmniboxInputParser
-import com.zaswix.browser.mozilla.DownloadExtraMetadata
+import com.zaswix.browser.model.SearchEngine
 import com.zaswix.browser.mozilla.MozillaComponentsCore
-import kotlinx.coroutines.flow.map
-import mozilla.components.browser.menu2.BrowserMenuController
-import mozilla.components.browser.state.state.content.DownloadState
 import mozilla.components.browser.toolbar.BrowserToolbar
 import mozilla.components.browser.toolbar.display.DisplayToolbar
-import mozilla.components.concept.menu.candidate.CompoundMenuCandidate
-import mozilla.components.concept.menu.candidate.ContainerStyle
-import mozilla.components.concept.menu.candidate.DrawableMenuIcon
-import mozilla.components.concept.menu.candidate.MenuCandidate
-import mozilla.components.concept.menu.candidate.RowMenuCandidate
-import mozilla.components.concept.menu.candidate.SmallMenuCandidate
-import mozilla.components.concept.menu.candidate.TextMenuCandidate
 import mozilla.components.concept.toolbar.Toolbar
 import mozilla.components.feature.tabs.toolbar.TabCounterToolbarButton
 import mozilla.components.feature.toolbar.ToolbarAutocompleteFeature
-import mozilla.components.lib.state.ext.flow
 import mozilla.components.ui.icons.R as mozacIconsR
 
-private val FirefoxBgDark = Color(0xFF1C1B22)
-private val FirefoxCardDark = Color(0xFF2B2A33)
-private val FirefoxAccentOrange = Color(0xFFFF984F)
-private val FirefoxAccentViolet = Color(0xFF8B6BFF)
+private data class StartShortcutTile(
+    val id: String,
+    val title: String,
+    val url: String,
+    val isPinned: Boolean,
+)
 
 /**
  * Firefox UI Toolbar powered by Mozilla Android Components ([BrowserToolbar],
- * [BrowserMenuController], [TabCounterToolbarButton], and [ToolbarAutocompleteFeature]).
+ * [TabCounterToolbarButton], and [ToolbarAutocompleteFeature]), with the 3-dot action
+ * opening [FenixMenuBottomSheet].
  */
 @Composable
 fun FirefoxToolbarBar(
     mozillaCore: MozillaComponentsCore,
     activeTab: BrowserTab?,
-    isDarkReaderEnabled: Boolean,
-    isBookmarked: Boolean,
-    extensionCount: Int,
     suggestions: List<OmniboxSuggestion>,
     isEditingUrl: Boolean,
     editTriggerToken: Int,
@@ -129,25 +105,8 @@ fun FirefoxToolbarBar(
     onQueryChanged: (String) -> Unit,
     onSelectSuggestion: (OmniboxSuggestion) -> Unit,
     onSubmitUrl: (String) -> Unit,
-    onBack: () -> Unit,
-    onForward: () -> Unit,
-    onReloadOrStop: () -> Unit,
-    onNewTab: () -> Unit,
-    onNewIncognitoTab: () -> Unit,
-    onToggleBookmark: () -> Unit,
-    onOpenBookmarks: () -> Unit,
-    onOpenHistory: () -> Unit,
-    onOpenDownloads: () -> Unit,
-    onOpenExtensions: () -> Unit,
-    onOpenFindInPage: () -> Unit,
-    onToggleDesktopMode: () -> Unit,
-    onToggleDarkReader: () -> Unit,
-    onToggleReadingMode: () -> Unit,
-    onSaveAsPdf: () -> Unit,
-    onShareUrl: () -> Unit,
-    onOpenSettings: () -> Unit,
     onOpenTabs: () -> Unit,
-    onToggleFirefoxUi: (Boolean) -> Unit,
+    onOpenFenixMenu: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -156,132 +115,12 @@ fun FirefoxToolbarBar(
         ContextThemeWrapper(context, R.style.Theme_ZaswixFirefoxToolbar)
     }
 
-    val menuController = remember(themedContext) { BrowserMenuController() }
     val toolbarRef = remember { mutableStateOf<BrowserToolbar?>(null) }
 
     val activeUrl = activeTab?.url.orEmpty()
     val hasActivePage = activeTab != null && !activeTab.isBlank
     val isPrivate = activeTab?.isPrivate == true
 
-    // Keep Mozilla BrowserMenuController candidates synchronized with active tab state.
-    LaunchedEffect(
-        activeTab?.id,
-        activeTab?.isLoading,
-        activeTab?.canGoBack,
-        activeTab?.canGoForward,
-        activeTab?.isDesktopMode,
-        activeTab?.isReadingMode,
-        isDarkReaderEnabled,
-        isBookmarked,
-        extensionCount,
-    ) {
-        val tint = ContextCompat.getColor(themedContext, R.color.firefox_icons)
-        val rowActions = RowMenuCandidate(
-            listOf(
-                SmallMenuCandidate(
-                    contentDescription = context.getString(R.string.cd_back),
-                    icon = DrawableMenuIcon(themedContext, mozacIconsR.drawable.mozac_ic_back_24, tint = tint),
-                    containerStyle = ContainerStyle(isEnabled = activeTab?.canGoBack == true),
-                    onClick = onBack,
-                ),
-                SmallMenuCandidate(
-                    contentDescription = context.getString(R.string.cd_forward),
-                    icon = DrawableMenuIcon(themedContext, mozacIconsR.drawable.mozac_ic_forward_24, tint = tint),
-                    containerStyle = ContainerStyle(isEnabled = activeTab?.canGoForward == true),
-                    onClick = onForward,
-                ),
-                SmallMenuCandidate(
-                    contentDescription = context.getString(
-                        if (activeTab?.isLoading == true) R.string.tools_stop else R.string.tools_reload,
-                    ),
-                    icon = DrawableMenuIcon(
-                        themedContext,
-                        if (activeTab?.isLoading == true) {
-                            mozacIconsR.drawable.mozac_ic_cross_24
-                        } else {
-                            mozacIconsR.drawable.mozac_ic_arrow_clockwise_24
-                        },
-                        tint = tint,
-                    ),
-                    onClick = onReloadOrStop,
-                ),
-            ),
-        )
-
-        val candidates: List<MenuCandidate> = buildList {
-            add(rowActions)
-            add(TextMenuCandidate(text = context.getString(R.string.tools_new_tab), onClick = onNewTab))
-            add(TextMenuCandidate(text = context.getString(R.string.firefox_home_private_action), onClick = onNewIncognitoTab))
-            add(TextMenuCandidate(text = context.getString(R.string.tools_bookmarks), onClick = onOpenBookmarks))
-            add(TextMenuCandidate(text = context.getString(R.string.tools_history), onClick = onOpenHistory))
-            add(TextMenuCandidate(text = context.getString(R.string.firefox_downloads_title), onClick = onOpenDownloads))
-            add(
-                TextMenuCandidate(
-                    text = if (extensionCount > 0) {
-                        "${context.getString(R.string.tools_extensions)} ($extensionCount)"
-                    } else {
-                        context.getString(R.string.tools_extensions)
-                    },
-                    onClick = onOpenExtensions,
-                ),
-            )
-            if (hasActivePage) {
-                add(
-                    TextMenuCandidate(
-                        text = if (isBookmarked) {
-                            context.getString(R.string.cd_bookmark_star_saved)
-                        } else {
-                            context.getString(R.string.cd_bookmark_star_add)
-                        },
-                        onClick = onToggleBookmark,
-                    ),
-                )
-                add(TextMenuCandidate(text = context.getString(R.string.tools_find_in_page), onClick = onOpenFindInPage))
-                add(
-                    CompoundMenuCandidate(
-                        text = context.getString(R.string.tools_desktop_site),
-                        isChecked = activeTab?.isDesktopMode == true,
-                        end = CompoundMenuCandidate.ButtonType.SWITCH,
-                    ) { _ ->
-                        onToggleDesktopMode()
-                    },
-                )
-                add(
-                    CompoundMenuCandidate(
-                        text = context.getString(R.string.tools_reading_mode),
-                        isChecked = activeTab?.isReadingMode == true,
-                        end = CompoundMenuCandidate.ButtonType.SWITCH,
-                    ) { _ ->
-                        onToggleReadingMode()
-                    },
-                )
-                add(TextMenuCandidate(text = context.getString(R.string.tools_save_as_pdf), onClick = onSaveAsPdf))
-                add(TextMenuCandidate(text = context.getString(R.string.tools_share_url), onClick = onShareUrl))
-            }
-            add(
-                CompoundMenuCandidate(
-                    text = context.getString(R.string.tools_dark_reader),
-                    isChecked = isDarkReaderEnabled,
-                    end = CompoundMenuCandidate.ButtonType.SWITCH,
-                ) { _ ->
-                    onToggleDarkReader()
-                },
-            )
-            add(
-                CompoundMenuCandidate(
-                    text = context.getString(R.string.tools_firefox_ui_title),
-                    isChecked = true,
-                    end = CompoundMenuCandidate.ButtonType.SWITCH,
-                ) { checked ->
-                    onToggleFirefoxUi(checked)
-                },
-            )
-            add(TextMenuCandidate(text = context.getString(R.string.tools_settings), onClick = onOpenSettings))
-        }
-        menuController.submitList(candidates)
-    }
-
-    // Trigger toolbar edit mode externally (e.g., from Start Page search bar or back press)
     LaunchedEffect(editTriggerToken) {
         if (editTriggerToken > 0) {
             toolbarRef.value?.editMode(Toolbar.CursorPlacement.ALL)
@@ -297,13 +136,13 @@ fun FirefoxToolbarBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(if (isPrivate) Color(0xFF251A36) else FirefoxBgDark)
+            .background(if (isPrivate) Color(0xFF251A36) else FenixBgDark)
             .navigationBarsPadding(),
     ) {
         if (isEditingUrl && suggestions.isNotEmpty()) {
             Surface(
-                color = FirefoxCardDark,
-                border = BorderStroke(0.5.dp, Color(0xFF3E3D4A)),
+                color = FenixSurfaceDark,
+                border = BorderStroke(0.5.dp, FenixBorderDark),
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 260.dp)
@@ -329,14 +168,14 @@ fun FirefoxToolbarBar(
                                     SuggestionKind.BOOKMARK -> Icons.Rounded.NorthWest
                                 },
                                 contentDescription = null,
-                                tint = FirefoxAccentOrange,
+                                tint = FenixAccentOrange,
                                 modifier = Modifier.size(18.dp),
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = item.title,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = Color.White,
+                                    color = FenixTextPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -345,7 +184,7 @@ fun FirefoxToolbarBar(
                                     Text(
                                         text = subtitle,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFFB3B2BF),
+                                        color = FenixTextSecondary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -374,7 +213,6 @@ fun FirefoxToolbarBar(
                         DisplayToolbar.Indicators.TRACKING_PROTECTION,
                     )
                     display.displayIndicatorSeparator = true
-                    display.menuController = menuController
                     display.hint = context.getString(R.string.firefox_toolbar_hint)
                     display.setUrlBackground(
                         AppCompatResources.getDrawable(themedContext, R.drawable.firefox_url_background),
@@ -392,6 +230,20 @@ fun FirefoxToolbarBar(
                             store = mozillaCore.store,
                         ),
                     )
+
+                    AppCompatResources.getDrawable(
+                        themedContext,
+                        mozacIconsR.drawable.mozac_ic_app_menu_24,
+                    )?.let { menuDrawable ->
+                        addBrowserAction(
+                            BrowserToolbar.Button(
+                                imageDrawable = menuDrawable,
+                                contentDescription = context.getString(R.string.cd_tools_menu),
+                                iconTintColorResource = R.color.firefox_icons,
+                                listener = onOpenFenixMenu,
+                            ),
+                        )
+                    }
 
                     setOnUrlCommitListener { query ->
                         onEditingUrlChanged(false)
@@ -428,6 +280,9 @@ fun FirefoxToolbarBar(
                     )
                 }
                 toolbarRef.value = toolbar
+                if (isEditingUrl) {
+                    toolbar.post { toolbar.editMode(Toolbar.CursorPlacement.ALL) }
+                }
                 toolbar
             },
             update = { toolbar ->
@@ -455,768 +310,382 @@ fun FirefoxToolbarBar(
 }
 
 /**
- * Firefox UI home screen shown on blank tabs when Firefox UI Mode is enabled.
+ * Fenix-style Home Screen matching Firefox Android:
+ * Top search pill bar with Search Engine selector, Tab counter & 3-Dot menu; Private Mode mask toggle;
+ * Brand header; 5-column circular shortcuts grid with real favicons; "Show all"; "You're protected" pill;
+ * and bottom-left decorative fox artwork.
  */
 @Composable
 fun FirefoxStartPage(
+    mozillaCore: MozillaComponentsCore,
+    preferences: PrivacyPreferences,
     bookmarks: List<BookmarkItem>,
+    tabCount: Int,
     isPrivateTab: Boolean,
-    downloadCount: Int,
     onTapSearch: () -> Unit,
+    onSelectSearchEngine: (SearchEngine) -> Unit,
     onOpenUrl: (String) -> Unit,
     onNewPrivateTab: () -> Unit,
-    onOpenDownloads: () -> Unit,
-    onOpenExtensions: () -> Unit,
+    onOpenTabs: () -> Unit,
+    onOpenMenu: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(
+    var showEngineMenu by remember { mutableStateOf(false) }
+    var showAllShortcuts by remember { mutableStateOf(false) }
+
+    val allShortcuts = remember(preferences.homepageShortcuts, bookmarks) {
+        buildMergedShortcuts(preferences.homepageShortcuts, bookmarks)
+    }
+    val visibleShortcuts = remember(allShortcuts, showAllShortcuts) {
+        if (showAllShortcuts || allShortcuts.size <= 10) {
+            allShortcuts
+        } else {
+            allShortcuts.take(10)
+        }
+    }
+
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
                     colors = if (isPrivateTab) {
-                        listOf(Color(0xFF1D132B), Color(0xFF14111A))
+                        listOf(Color(0xFF1E132D), Color(0xFF14111A))
                     } else {
-                        listOf(Color(0xFF1C1B22), Color(0xFF14131A))
+                        listOf(FenixBgDark, Color(0xFF16151B))
                     },
                 ),
             )
             .statusBarsPadding()
-            .padding(horizontal = 20.dp, vertical = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+            .navigationBarsPadding(),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Surface(
-                shape = CircleShape,
-                color = FirefoxAccentOrange.copy(alpha = 0.16f),
-                border = BorderStroke(1.dp, FirefoxAccentOrange.copy(alpha = 0.55f)),
-                modifier = Modifier.size(46.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = if (isPrivateTab) Icons.Rounded.VisibilityOff else Icons.Rounded.Public,
-                        contentDescription = null,
-                        tint = if (isPrivateTab) FirefoxAccentViolet else FirefoxAccentOrange,
-                        modifier = Modifier.size(24.dp),
-                    )
-                }
-            }
-            Column {
-                Text(
-                    text = if (isPrivateTab) "Zaswix Private" else "Zaswix Firefox UI",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                )
-                Text(
-                    text = stringResource(R.string.firefox_home_subtitle),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFFB3B2BF),
-                )
-            }
-        }
-
-        // Firefox-style search prompt card
-        Surface(
-            onClick = onTapSearch,
-            shape = RoundedCornerShape(14.dp),
-            color = FirefoxCardDark,
-            border = BorderStroke(1.dp, Color(0xFF3E3D4A)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("firefox_home_search_card"),
-        ) {
-            Row(
+        // Decorative bottom-left fox illustration behind scrollable content
+        if (!isPrivateTab) {
+            FenixHomeBottomIllustration(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Search,
-                    contentDescription = null,
-                    tint = FirefoxAccentOrange,
-                )
-                Text(
-                    text = stringResource(R.string.firefox_toolbar_hint),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = Color(0xFFB3B2BF),
-                )
-            }
+                    .align(Alignment.BottomStart)
+                    .padding(start = 6.dp, bottom = 14.dp)
+                    .size(168.dp),
+            )
         }
 
-        // Quick action chips (Private Tab, Firefox Download Manager, Extensions)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            item {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            // Top Fenix Search Pill Bar + Tab Counter + 3-Dot Menu
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 Surface(
-                    onClick = onOpenDownloads,
-                    shape = RoundedCornerShape(12.dp),
-                    color = FirefoxCardDark,
-                    border = BorderStroke(1.dp, Color(0xFF3E3D4A)),
+                    onClick = onTapSearch,
+                    shape = RoundedCornerShape(26.dp),
+                    color = if (isPrivateTab) Color(0xFF2B1E3E) else FenixSurfaceDark,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("firefox_home_search_card"),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(start = 6.dp, end = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Icon(Icons.Rounded.Download, null, tint = FirefoxAccentOrange, modifier = Modifier.size(18.dp))
+                        Box {
+                            Surface(
+                                onClick = { showEngineMenu = true },
+                                shape = RoundedCornerShape(20.dp),
+                                color = FenixBgDark,
+                                modifier = Modifier.height(36.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    SearchEngineBadge(engine = preferences.searchEngine)
+                                    Icon(
+                                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                                        contentDescription = null,
+                                        tint = FenixTextSecondary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                            DropdownMenu(
+                                expanded = showEngineMenu,
+                                onDismissRequest = { showEngineMenu = false },
+                            ) {
+                                SearchEngine.entries.forEach { engine ->
+                                    DropdownMenuItem(
+                                        text = { Text(engine.displayName) },
+                                        onClick = {
+                                            showEngineMenu = false
+                                            onSelectSearchEngine(engine)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+
                         Text(
-                            text = if (downloadCount > 0) {
-                                "${stringResource(R.string.firefox_home_downloads_action)} ($downloadCount)"
-                            } else {
-                                stringResource(R.string.firefox_home_downloads_action)
-                            },
-                            style = MaterialTheme.typography.labelLarge,
-                            color = Color.White,
+                            text = stringResource(R.string.fenix_search_placeholder),
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontStyle = FontStyle.Italic,
+                            color = FenixTextSecondary,
+                            modifier = Modifier.weight(1f),
+                        )
+
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = FenixTextSecondary,
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                 }
+
+                IconButton(
+                    onClick = onOpenTabs,
+                    modifier = Modifier.testTag("firefox_home_tab_counter"),
+                ) {
+                    FenixTabCountBadge(count = tabCount)
+                }
+
+                IconButton(
+                    onClick = onOpenMenu,
+                    modifier = Modifier.testTag("firefox_home_menu_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = stringResource(R.string.cd_tools_menu),
+                        tint = FenixTextPrimary,
+                    )
+                }
             }
-            item {
+
+            // Right-aligned Private Browsing Mask Toggle
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp, end = 4.dp),
+                horizontalArrangement = Arrangement.End,
+            ) {
                 Surface(
                     onClick = onNewPrivateTab,
-                    shape = RoundedCornerShape(12.dp),
-                    color = FirefoxCardDark,
-                    border = BorderStroke(1.dp, Color(0xFF3E3D4A)),
+                    shape = CircleShape,
+                    color = if (isPrivateTab) FenixAccentViolet.copy(alpha = 0.25f) else Color.Transparent,
+                    modifier = Modifier.size(38.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(Icons.Rounded.VisibilityOff, null, tint = FirefoxAccentViolet, modifier = Modifier.size(18.dp))
-                        Text(
-                            text = stringResource(R.string.firefox_home_private_action),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = Color.White,
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.VisibilityOff,
+                            contentDescription = stringResource(R.string.fenix_private_mode_toggle),
+                            tint = if (isPrivateTab) FenixAccentVioletSoft else FenixTextPrimary,
+                            modifier = Modifier.size(22.dp),
                         )
                     }
                 }
             }
-            item {
-                Surface(
-                    onClick = onOpenExtensions,
-                    shape = RoundedCornerShape(12.dp),
-                    color = FirefoxCardDark,
-                    border = BorderStroke(1.dp, Color(0xFF3E3D4A)),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(Icons.Rounded.Extension, null, tint = Color(0xFF7BE0AD), modifier = Modifier.size(18.dp))
-                        Text(
-                            text = stringResource(R.string.tools_extensions),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = Color.White,
-                        )
-                    }
-                }
-            }
-        }
 
-        val quickSites = remember(bookmarks) {
-            if (bookmarks.isNotEmpty()) {
-                bookmarks.take(8).map { it.title to it.url }
-            } else {
-                listOf(
-                    "YouTube" to "https://m.youtube.com",
-                    "DuckDuckGo" to "https://duckduckgo.com",
-                    "Wikipedia" to "https://en.m.wikipedia.org",
-                    "GitHub" to "https://github.com",
-                )
-            }
-        }
+            Spacer(Modifier.height(6.dp))
 
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(
-                text = stringResource(R.string.firefox_home_shortcuts).uppercase(),
-                style = MaterialTheme.typography.labelSmall,
-                color = Color(0xFFB3B2BF),
-            )
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(quickSites, key = { it.second }) { (label, url) ->
-                    Surface(
-                        onClick = { onOpenUrl(url) },
-                        shape = RoundedCornerShape(14.dp),
-                        color = FirefoxCardDark,
-                        border = BorderStroke(1.dp, Color(0xFF3E3D4A)),
-                        modifier = Modifier.size(width = 112.dp, height = 84.dp),
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(10.dp),
-                            verticalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Public,
-                                contentDescription = null,
-                                tint = FirefoxAccentOrange,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Text(
-                                text = label.ifBlank { OmniboxInputParser.extractDisplayHost(url) },
-                                style = MaterialTheme.typography.labelLarge,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * Firefox-style Tabs Tray sheet showing normal vs private tabs.
- */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun FirefoxTabsTraySheet(
-    tabs: List<BrowserTab>,
-    activeTabId: String?,
-    onDismiss: () -> Unit,
-    onSelectTab: (String) -> Unit,
-    onCloseTab: (String) -> Unit,
-    onNewTab: () -> Unit,
-    onNewIncognitoTab: () -> Unit,
-    onRequestShredData: () -> Unit,
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val initialPrivate = tabs.firstOrNull { it.id == activeTabId }?.isPrivate == true
-    var showPrivateSection by remember { mutableStateOf(initialPrivate) }
-
-    val normalTabs = remember(tabs) { tabs.filterNot { it.isPrivate } }
-    val privateTabs = remember(tabs) { tabs.filter { it.isPrivate } }
-    val displayed = if (showPrivateSection) privateTabs else normalTabs
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = FirefoxBgDark,
-        contentColor = Color.White,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+            // Centered Brand Emblem + Title
             Row(
-                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                FenixFoxEmblem(isPrivate = isPrivateTab, modifier = Modifier.size(34.dp))
                 Text(
-                    text = stringResource(R.string.firefox_tabs_title),
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = Color.White,
+                    text = if (isPrivateTab) {
+                        "${stringResource(R.string.app_name)} Private"
+                    } else {
+                        stringResource(R.string.app_name)
+                    },
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = FenixTextPrimary,
                 )
-                IconButton(onClick = onRequestShredData) {
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteSweep,
-                        contentDescription = stringResource(R.string.tabs_sheet_shred),
-                        tint = MaterialTheme.colorScheme.error,
-                    )
-                }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Surface(
-                    onClick = { showPrivateSection = false },
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (!showPrivateSection) FirefoxAccentOrange.copy(alpha = 0.2f) else FirefoxCardDark,
-                    border = BorderStroke(
-                        1.dp,
-                        if (!showPrivateSection) FirefoxAccentOrange else Color(0xFF3E3D4A),
-                    ),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(
-                        text = stringResource(R.string.firefox_tabs_normal, normalTabs.size),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = Color.White,
-                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 14.dp),
-                    )
-                }
-                Surface(
-                    onClick = { showPrivateSection = true },
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (showPrivateSection) FirefoxAccentViolet.copy(alpha = 0.25f) else FirefoxCardDark,
-                    border = BorderStroke(
-                        1.dp,
-                        if (showPrivateSection) FirefoxAccentViolet else Color(0xFF3E3D4A),
-                    ),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(
-                        text = stringResource(R.string.firefox_tabs_private, privateTabs.size),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = Color.White,
-                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 14.dp),
-                    )
-                }
-            }
+            Spacer(Modifier.height(22.dp))
 
-            if (displayed.isEmpty()) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = FirefoxCardDark,
+            // 5-Column Circular Shortcuts Grid with Real Favicons
+            if (preferences.homepageShortcutsEnabled && visibleShortcuts.isNotEmpty()) {
+                val rows = remember(visibleShortcuts) { visibleShortcuts.chunked(5) }
+                Column(
                     modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
-                    Text(
-                        text = if (showPrivateSection) {
-                            "No private tabs open"
-                        } else {
-                            "No open tabs"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color(0xFFB3B2BF),
-                        modifier = Modifier.padding(20.dp),
-                    )
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 380.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(displayed, key = { it.id }) { tab ->
-                        val selected = tab.id == activeTabId
-                        Surface(
-                            onClick = { onSelectTab(tab.id) },
-                            shape = RoundedCornerShape(12.dp),
-                            color = FirefoxCardDark,
-                            border = BorderStroke(
-                                if (selected) 1.5.dp else 1.dp,
-                                if (selected) {
-                                    if (tab.isPrivate) FirefoxAccentViolet else FirefoxAccentOrange
-                                } else {
-                                    Color(0xFF3E3D4A)
-                                },
-                            ),
+                    rows.forEach { rowItems ->
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = tab.title.ifBlank { stringResource(R.string.tab_new_title) },
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = Color.White,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = if (tab.isBlank) {
-                                            "about:blank"
-                                        } else {
-                                            OmniboxInputParser.extractDisplayHost(tab.url).ifEmpty { tab.url }
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = Color(0xFFB3B2BF),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                IconButton(onClick = { onCloseTab(tab.id) }) {
-                                    Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.cd_close_tab), tint = Color(0xFFB3B2BF))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Button(
-                    onClick = if (showPrivateSection) onNewIncognitoTab else onNewTab,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (showPrivateSection) FirefoxAccentViolet else FirefoxAccentOrange,
-                        contentColor = Color.Black,
-                    ),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.size(6.dp))
-                    Text(
-                        text = stringResource(
-                            if (showPrivateSection) R.string.tabs_sheet_new_incognito else R.string.tabs_sheet_new_tab,
-                        ),
-                    )
-                }
-            }
-        }
-    }
-}
-
-/**
- * Unified Firefox Download Manager backed by Mozilla [mozilla.components.browser.state.store.BrowserStore]
- * (`BrowserState.downloads`). Every browser download, HLS stream, and yt-dlp + FFmpeg
- * download appears here automatically with live progress and actions.
- */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun FirefoxDownloadsSheet(
-    mozillaCore: MozillaComponentsCore,
-    downloads: List<DownloadRecord>,
-    onDismiss: () -> Unit,
-    onOpenDownload: (DownloadRecord) -> Unit,
-    onShareDownload: (DownloadRecord) -> Unit,
-    onPauseDownload: (DownloadRecord) -> Unit,
-    onResumeDownload: (DownloadRecord) -> Unit,
-    onCancelDownload: (DownloadRecord) -> Unit,
-    onRetryDownload: (DownloadRecord) -> Unit,
-    onRemoveDownload: (String) -> Unit,
-    onClearCompleted: () -> Unit,
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val context = LocalContext.current
-
-    val storeDownloads by remember(mozillaCore) {
-        mozillaCore.store.flow().map { state ->
-            state.downloads.values.sortedByDescending { it.createdTime }
-        }
-    }.collectAsStateWithLifecycle(initialValue = emptyList())
-    val extrasById by mozillaCore.downloadExtras.collectAsStateWithLifecycle()
-    val recordsById = remember(downloads) { downloads.associateBy { it.id } }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = FirefoxBgDark,
-        contentColor = Color.White,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column {
-                    Text(
-                        text = stringResource(R.string.firefox_downloads_title),
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = Color.White,
-                    )
-                    Text(
-                        text = stringResource(R.string.firefox_downloads_subtitle),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFFB3B2BF),
-                    )
-                }
-                if (storeDownloads.isNotEmpty()) {
-                    OutlinedButton(
-                        onClick = onClearCompleted,
-                        border = BorderStroke(1.dp, Color(0xFF3E3D4A)),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier.testTag("downloads_clear_button"),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.downloads_clear),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = Color(0xFFD6D5E0),
-                        )
-                    }
-                }
-            }
-
-            if (storeDownloads.isEmpty()) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = FirefoxCardDark,
-                    border = BorderStroke(1.dp, Color(0xFF3E3D4A)),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(Icons.Rounded.Download, null, tint = FirefoxAccentOrange, modifier = Modifier.size(30.dp))
-                        Text(
-                            text = stringResource(R.string.downloads_empty),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color(0xFFB3B2BF),
-                        )
-                    }
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 460.dp)
-                        .testTag("downloads_list"),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(items = storeDownloads, key = { it.id }) { state ->
-                        val extra = extrasById[state.id] ?: DownloadExtraMetadata()
-                        val record = recordsById[state.id] ?: DownloadRecord(
-                            id = state.id,
-                            fileName = state.fileName ?: "download",
-                            url = state.url,
-                            mimeType = state.contentType ?: "application/octet-stream",
-                            contentUri = extra.contentUri,
-                            tempFilePath = extra.tempFilePath,
-                            bytesDownloaded = state.currentBytesCopied,
-                            totalBytes = state.contentLength ?: -1L,
-                            status = when (state.status) {
-                                DownloadState.Status.DOWNLOADING, DownloadState.Status.INITIATED -> DownloadStatus.DOWNLOADING
-                                DownloadState.Status.PAUSED -> DownloadStatus.PAUSED
-                                DownloadState.Status.COMPLETED -> DownloadStatus.COMPLETED
-                                DownloadState.Status.FAILED -> DownloadStatus.FAILED
-                                DownloadState.Status.CANCELLED -> DownloadStatus.CANCELLED
-                            },
-                            isPrivate = state.private,
-                            streamType = extra.streamType,
-                            progressPercent = extra.progressPercent,
-                            errorMessage = extra.errorMessage,
-                        )
-                        FirefoxDownloadItemCard(
-                            state = state,
-                            extra = extra,
-                            context = context,
-                            onOpen = { onOpenDownload(record) },
-                            onShare = { onShareDownload(record) },
-                            onPause = { onPauseDownload(record) },
-                            onResume = { onResumeDownload(record) },
-                            onCancel = { onCancelDownload(record) },
-                            onRetry = { onRetryDownload(record) },
-                            onRemove = { onRemoveDownload(state.id) },
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun FirefoxDownloadItemCard(
-    state: DownloadState,
-    extra: DownloadExtraMetadata,
-    context: android.content.Context,
-    onOpen: () -> Unit,
-    onShare: () -> Unit,
-    onPause: () -> Unit,
-    onResume: () -> Unit,
-    onCancel: () -> Unit,
-    onRetry: () -> Unit,
-    onRemove: () -> Unit,
-) {
-    val totalBytes = state.contentLength ?: -1L
-    val sizeText = when {
-        (state.status == DownloadState.Status.DOWNLOADING || state.status == DownloadState.Status.PAUSED) &&
-            state.currentBytesCopied > 0L && totalBytes > 0L ->
-            "${Formatter.formatShortFileSize(context, state.currentBytesCopied)} / ${Formatter.formatShortFileSize(context, totalBytes)}"
-        extra.progressPercent in 0..100 &&
-            (state.status == DownloadState.Status.DOWNLOADING || state.status == DownloadState.Status.PAUSED) -> {
-            val bytesStr = if (state.currentBytesCopied > 0L) {
-                " (${Formatter.formatShortFileSize(context, state.currentBytesCopied)})"
-            } else {
-                ""
-            }
-            "${extra.progressPercent}%$bytesStr"
-        }
-        state.currentBytesCopied > 0L -> Formatter.formatShortFileSize(context, state.currentBytesCopied)
-        totalBytes > 0L -> Formatter.formatShortFileSize(context, totalBytes)
-        else -> ""
-    }
-
-    val engineTag = when (extra.streamType) {
-        "ytdlp" -> "yt-dlp + FFmpeg"
-        "hls" -> "HLS"
-        else -> null
-    }
-
-    Surface(
-        onClick = { if (state.status == DownloadState.Status.COMPLETED) onOpen() },
-        shape = RoundedCornerShape(12.dp),
-        color = FirefoxCardDark,
-        border = BorderStroke(1.dp, Color(0xFF3E3D4A)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("download_item_${state.id}"),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.FolderOpen,
-                    contentDescription = null,
-                    tint = FirefoxAccentOrange,
-                    modifier = Modifier.size(22.dp),
-                )
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(
-                        text = state.fileName ?: state.url,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        val badgeColor = when (state.status) {
-                            DownloadState.Status.COMPLETED -> Color(0xFF7BE0AD)
-                            DownloadState.Status.FAILED, DownloadState.Status.CANCELLED -> MaterialTheme.colorScheme.error
-                            else -> FirefoxAccentOrange
-                        }
-                        Text(
-                            text = state.status.name,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = badgeColor,
-                        )
-                        if (engineTag != null) {
-                            Surface(
-                                shape = RoundedCornerShape(4.dp),
-                                color = FirefoxAccentOrange.copy(alpha = 0.16f),
-                            ) {
-                                Text(
-                                    text = engineTag,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = FirefoxAccentOrange,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            rowItems.forEach { shortcut ->
+                                FenixShortcutItem(
+                                    mozillaCore = mozillaCore,
+                                    shortcut = shortcut,
+                                    isPrivate = isPrivateTab,
+                                    onClick = { onOpenUrl(shortcut.url) },
+                                    modifier = Modifier.weight(1f),
                                 )
                             }
+                            repeat(5 - rowItems.size) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
                         }
-                        if (sizeText.isNotEmpty()) {
-                            Text(
-                                text = sizeText,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFFB3B2BF),
-                            )
-                        }
+                    }
+                }
+
+                if (allShortcuts.size > 10) {
+                    Spacer(Modifier.height(16.dp))
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable { showAllShortcuts = !showAllShortcuts }
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (showAllShortcuts) {
+                                Icons.Rounded.KeyboardArrowUp
+                            } else {
+                                Icons.Rounded.KeyboardArrowDown
+                            },
+                            contentDescription = null,
+                            tint = FenixTextSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = stringResource(
+                                if (showAllShortcuts) R.string.fenix_show_less else R.string.fenix_show_all,
+                            ),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontStyle = FontStyle.Italic,
+                            color = FenixTextPrimary,
+                        )
                     }
                 }
             }
 
-            if (state.status == DownloadState.Status.DOWNLOADING || state.status == DownloadState.Status.PAUSED) {
-                val fraction = when {
-                    totalBytes > 0L -> (state.currentBytesCopied.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
-                    extra.progressPercent in 0..100 -> (extra.progressPercent / 100f).coerceIn(0f, 1f)
-                    else -> null
-                }
-                if (fraction != null) {
-                    LinearProgressIndicator(
-                        progress = { fraction },
-                        color = FirefoxAccentOrange,
-                        trackColor = Color(0xFF3E3D4A),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(3.dp),
-                    )
-                } else if (state.status == DownloadState.Status.DOWNLOADING) {
-                    LinearProgressIndicator(
-                        color = FirefoxAccentOrange,
-                        trackColor = Color(0xFF3E3D4A),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(3.dp),
+            if (preferences.homepageProtectionBadgeEnabled) {
+                Spacer(Modifier.height(20.dp))
+                FenixProtectedPill()
+            }
+
+            Spacer(Modifier.height(140.dp))
+        }
+    }
+}
+
+@Composable
+private fun FenixShortcutItem(
+    mozillaCore: MozillaComponentsCore,
+    shortcut: StartShortcutTile,
+    isPrivate: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val label = shortcut.title.ifBlank { OmniboxInputParser.extractDisplayHost(shortcut.url) }
+
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Surface(
+                shape = CircleShape,
+                color = if (isPrivate) Color(0xFF2E2242) else FenixSurfaceDark,
+                modifier = Modifier.size(52.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    SiteFavicon(
+                        mozillaCore = mozillaCore,
+                        url = shortcut.url,
+                        label = label,
+                        isPrivate = isPrivate,
+                        size = 30.dp,
+                        cornerRadius = 8.dp,
                     )
                 }
             }
-
-            if (extra.errorMessage.isNotBlank() && state.status != DownloadState.Status.COMPLETED) {
-                Text(
-                    text = extra.errorMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+            if (shortcut.isPinned) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .offset(x = 2.dp, y = 2.dp)
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(FenixTextPrimary),
                 )
             }
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontStyle = FontStyle.Italic,
+            color = FenixTextPrimary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            lineHeight = 14.sp,
+        )
+    }
+}
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                when (state.status) {
-                    DownloadState.Status.DOWNLOADING, DownloadState.Status.INITIATED -> {
-                        if (!state.private) {
-                            IconButton(onClick = onPause) {
-                                Icon(Icons.Rounded.Pause, stringResource(R.string.cd_pause_download), tint = Color.White)
-                            }
-                        }
-                        IconButton(onClick = onCancel) {
-                            Icon(Icons.Rounded.Close, stringResource(R.string.cd_cancel_download), tint = MaterialTheme.colorScheme.error)
-                        }
-                    }
-                    DownloadState.Status.PAUSED -> {
-                        IconButton(onClick = onResume) {
-                            Icon(Icons.Rounded.PlayArrow, stringResource(R.string.cd_resume_download), tint = FirefoxAccentOrange)
-                        }
-                        IconButton(onClick = onCancel) {
-                            Icon(Icons.Rounded.Close, stringResource(R.string.cd_cancel_download), tint = MaterialTheme.colorScheme.error)
-                        }
-                    }
-                    DownloadState.Status.FAILED, DownloadState.Status.CANCELLED -> {
-                        IconButton(onClick = onRetry) {
-                            Icon(Icons.Rounded.Refresh, stringResource(R.string.cd_retry_download), tint = FirefoxAccentOrange)
-                        }
-                        IconButton(onClick = onRemove) {
-                            Icon(Icons.Rounded.DeleteOutline, stringResource(R.string.cd_delete_download), tint = Color(0xFFB3B2BF))
-                        }
-                    }
-                    DownloadState.Status.COMPLETED -> {
-                        IconButton(onClick = onOpen) {
-                            Icon(Icons.Rounded.OpenInNew, stringResource(R.string.cd_open_download), tint = Color.White)
-                        }
-                        if (!state.private) {
-                            IconButton(onClick = onShare) {
-                                Icon(Icons.Rounded.Share, stringResource(R.string.cd_share_download), tint = Color.White)
-                            }
-                        }
-                        IconButton(onClick = onRemove) {
-                            Icon(Icons.Rounded.DeleteOutline, stringResource(R.string.cd_delete_download), tint = Color(0xFFB3B2BF))
-                        }
-                    }
-                }
+@Composable
+private fun SearchEngineBadge(engine: SearchEngine) {
+    val (letter, color) = when (engine) {
+        SearchEngine.GOOGLE -> "G" to Color(0xFF4285F4)
+        SearchEngine.DUCKDUCKGO -> "D" to Color(0xFFDE5833)
+        SearchEngine.BRAVE -> "B" to Color(0xFFFB542B)
+        SearchEngine.STARTPAGE -> "S" to Color(0xFF6573FF)
+    }
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(24.dp)
+            .clip(CircleShape)
+            .background(color.copy(alpha = 0.22f)),
+    ) {
+        Text(
+            text = letter,
+            color = color,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 13.sp,
+        )
+    }
+}
+
+private fun buildMergedShortcuts(
+    pinned: List<HomepageShortcut>,
+    bookmarks: List<BookmarkItem>,
+): List<StartShortcutTile> {
+    val seenUrls = HashSet<String>()
+    return buildList {
+        pinned.forEach { item ->
+            val key = item.url.trim().lowercase()
+            if (seenUrls.add(key)) {
+                add(StartShortcutTile(id = item.id, title = item.title, url = item.url, isPinned = true))
+            }
+        }
+        bookmarks.forEach { bm ->
+            val key = bm.url.trim().lowercase()
+            if (seenUrls.add(key)) {
+                add(StartShortcutTile(id = "bm_${bm.id}", title = bm.title, url = bm.url, isPinned = false))
             }
         }
     }
