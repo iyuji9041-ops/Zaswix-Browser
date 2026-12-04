@@ -134,6 +134,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import mozilla.components.browser.state.state.content.DownloadState
+import mozilla.components.lib.state.ext.flow
 
 internal val FenixBgDark = Color(0xFF1C1B22)
 internal val FenixSurfaceDark = Color(0xFF2B2A33)
