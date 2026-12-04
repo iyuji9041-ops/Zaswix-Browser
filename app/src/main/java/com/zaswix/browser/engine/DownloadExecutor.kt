@@ -329,6 +329,7 @@ object DownloadExecutor {
         repository: BrowserRepository,
         cookie: String? = null,
         selectedVariant: com.zaswix.browser.data.HlsVariant? = null,
+        ytDlpOptions: YtDlpDownloadOptions = YtDlpDownloadOptions(),
         onPrivateProgress: (DownloadRecord) -> Unit = {},
     ): Result<String> {
         return runCatching {
@@ -346,7 +347,21 @@ object DownloadExecutor {
                 } else {
                     "video/mp4"
                 }
-                val fileName = resolveDetectedMediaFileName(media.title, media.url, baseMime)
+                val cleanSection = ytDlpOptions.downloadSections.trim().removePrefix("*")
+                val effectiveTitle = if (cleanSection.isNotEmpty()) {
+                    "${media.title} (${cleanSection.replace(":", "_")})"
+                } else {
+                    media.title
+                }
+                val fileName = resolveDetectedMediaFileName(effectiveTitle, media.url, baseMime)
+                val variantBytes = selectedVariant?.estimatedSizeBytes?.takeIf { it > 0L }
+                    ?: media.contentLength.takeIf { it > 0L }
+                    ?: -1L
+                val estimatedTotalBytes = if (variantBytes > 0L && cleanSection.isNotEmpty() && media.durationSeconds > 0.0) {
+                    estimateSectionBytes(variantBytes, media.durationSeconds, cleanSection)
+                } else {
+                    variantBytes
+                }
                 if (media.isPrivate) {
                     return@runCatching withContext(Dispatchers.IO) {
                         val downloadId = UUID.randomUUID().toString()
@@ -356,9 +371,16 @@ object DownloadExecutor {
                             fileName = fileName,
                             url = media.url,
                             mimeType = baseMime,
+                            totalBytes = estimatedTotalBytes,
                             status = DownloadStatus.DOWNLOADING,
                             isPrivate = true,
                             streamType = "ytdlp",
+                            downloadStage = "Preparing...",
+                            includeSubtitles = ytDlpOptions.includeSubtitles,
+                            subtitleLanguages = ytDlpOptions.subtitleLanguages,
+                            embedThumbnail = ytDlpOptions.embedThumbnail,
+                            downloadSections = cleanSection,
+                            forceKeyframesAtCuts = ytDlpOptions.forceKeyframesAtCuts,
                         )
                         onPrivateProgress(record)
                         try {
@@ -373,15 +395,25 @@ object DownloadExecutor {
                                 referer = media.referer,
                                 isPrivate = true,
                                 processId = downloadId,
-                                onProgress = { pct, stagingBytes ->
+                                downloadOptions = ytDlpOptions.copy(downloadSections = cleanSection),
+                                onProgress = { update ->
                                     record = record.copy(
-                                        bytesDownloaded = stagingBytes,
-                                        progressPercent = pct,
+                                        bytesDownloaded = update.stagingBytes,
+                                        totalBytes = update.reportedTotalBytes.takeIf { it > 0L } ?: record.totalBytes,
+                                        progressPercent = update.percent,
+                                        speedLabel = update.speedLabel,
+                                        etaSeconds = update.etaSeconds,
+                                        downloadStage = update.stageLabel,
                                     )
                                     onPrivateProgress(record)
                                 },
                             )
-                            val (uri, outStream, targetFile) = openPrivateDestinationStream(context, result.fileName)
+                            val finalName = if (cleanSection.isNotEmpty() && !result.fileName.contains(cleanSection.replace(":", "_"))) {
+                                resolveDetectedMediaFileName(effectiveTitle, media.url, result.mimeType)
+                            } else {
+                                result.fileName
+                            }
+                            val (uri, outStream, targetFile) = openPrivateDestinationStream(context, finalName)
                             result.outputFile.inputStream().use { input ->
                                 outStream.use { output ->
                                     input.copyTo(output, bufferSize = 32 * 1024)
@@ -395,6 +427,9 @@ object DownloadExecutor {
                                 bytesDownloaded = result.totalBytes,
                                 totalBytes = result.totalBytes,
                                 progressPercent = 100,
+                                speedLabel = "",
+                                etaSeconds = -1L,
+                                downloadStage = "",
                                 status = DownloadStatus.COMPLETED,
                             )
                             onPrivateProgress(record)
@@ -405,6 +440,9 @@ object DownloadExecutor {
                                 onPrivateProgress(
                                     record.copy(
                                         status = DownloadStatus.FAILED,
+                                        speedLabel = "",
+                                        etaSeconds = -1L,
+                                        downloadStage = "",
                                         errorMessage = e.localizedMessage ?: "Download failed",
                                     ),
                                 )
@@ -423,12 +461,19 @@ object DownloadExecutor {
                     mimeType = baseMime,
                     userAgent = media.userAgent,
                     referer = media.referer,
+                    totalBytes = estimatedTotalBytes,
                     status = DownloadStatus.DOWNLOADING,
                     isPrivate = false,
                     relativeSubdir = DETECTED_MEDIA_SUBDIR,
                     streamType = "ytdlp",
                     formatSelector = chosenFormat,
                     audioFormat = chosenAudio,
+                    downloadStage = "Preparing...",
+                    includeSubtitles = ytDlpOptions.includeSubtitles,
+                    subtitleLanguages = ytDlpOptions.subtitleLanguages,
+                    embedThumbnail = ytDlpOptions.embedThumbnail,
+                    downloadSections = cleanSection,
+                    forceKeyframesAtCuts = ytDlpOptions.forceKeyframesAtCuts,
                 )
                 repository.upsertDownload(record, persistImmediately = true)
                 DownloadForegroundService.startOrResume(
@@ -994,6 +1039,33 @@ object DownloadExecutor {
             counter++
         }
         return candidate
+    }
+
+    internal fun estimateSectionBytes(
+        fullBytes: Long,
+        totalDurationSeconds: Double,
+        sectionRange: String,
+    ): Long {
+        if (fullBytes <= 0L || totalDurationSeconds <= 0.0) return fullBytes
+        val clean = sectionRange.trim().removePrefix("*")
+        val startPart = clean.substringBefore('-', "").trim()
+        val endPart = clean.substringAfter('-', "").trim()
+        val startSec = parseTimestampToSeconds(startPart) ?: return fullBytes
+        val endSec = parseTimestampToSeconds(endPart) ?: return fullBytes
+        val clipDuration = (endSec - startSec).coerceAtLeast(1.0)
+        val fraction = (clipDuration / totalDurationSeconds).coerceIn(0.01, 1.0)
+        return (fullBytes * fraction).toLong().coerceAtLeast(1L)
+    }
+
+    private fun parseTimestampToSeconds(raw: String): Double? {
+        if (raw.isBlank()) return null
+        val parts = raw.trim().split(':').mapNotNull { it.toDoubleOrNull() }
+        return when (parts.size) {
+            1 -> parts[0]
+            2 -> parts[0] * 60.0 + parts[1]
+            3 -> parts[0] * 3600.0 + parts[1] * 60.0 + parts[2]
+            else -> null
+        }
     }
 
     private fun headerIgnoreCase(headers: Map<String, String>, key: String): String? {

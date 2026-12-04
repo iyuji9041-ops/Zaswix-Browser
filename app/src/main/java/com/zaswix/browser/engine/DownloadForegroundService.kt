@@ -355,6 +355,13 @@ class DownloadForegroundService : Service() {
                 if (isYtDlp) {
                     var lastUiEmitMs = 0L
                     var lastNotifMs = 0L
+                    val ytDlpOptions = YtDlpDownloadOptions(
+                        includeSubtitles = currentRecord.includeSubtitles,
+                        subtitleLanguages = currentRecord.subtitleLanguages.ifBlank { "en,.*-orig" },
+                        embedThumbnail = currentRecord.embedThumbnail,
+                        downloadSections = currentRecord.downloadSections,
+                        forceKeyframesAtCuts = currentRecord.forceKeyframesAtCuts,
+                    )
                     val ytdlpResult = YtDlpMediaEngine.downloadWithYtDlp(
                         context = applicationContext,
                         pageUrl = currentRecord.url,
@@ -366,13 +373,18 @@ class DownloadForegroundService : Service() {
                         referer = currentRecord.referer,
                         isPrivate = false,
                         processId = downloadId,
-                        onProgress = { percent, stagingBytes ->
+                        downloadOptions = ytDlpOptions,
+                        onProgress = { update ->
                             val now = System.currentTimeMillis()
-                            if (now - lastUiEmitMs >= UI_EMIT_INTERVAL_MS) {
+                            if (now - lastUiEmitMs >= UI_EMIT_INTERVAL_MS || update.percent >= 99) {
                                 lastUiEmitMs = now
                                 currentRecord = currentRecord.copy(
-                                    bytesDownloaded = stagingBytes,
-                                    progressPercent = percent,
+                                    bytesDownloaded = update.stagingBytes,
+                                    totalBytes = update.reportedTotalBytes.takeIf { it > 0L } ?: currentRecord.totalBytes,
+                                    progressPercent = update.percent,
+                                    speedLabel = update.speedLabel,
+                                    etaSeconds = update.etaSeconds,
+                                    downloadStage = update.stageLabel,
                                 )
                                 repository.upsertDownload(currentRecord)
                             }
@@ -382,28 +394,44 @@ class DownloadForegroundService : Service() {
                                     NOTIFICATION_ID_PROGRESS,
                                     buildProgressNotification(
                                         title = currentRecord.fileName,
-                                        progressPercent = percent,
+                                        progressPercent = update.percent,
                                         activeCount = activeJobs.size.coerceAtLeast(1),
+                                        speedLabel = update.speedLabel,
+                                        etaSeconds = update.etaSeconds,
+                                        stageLabel = update.stageLabel,
                                     ),
                                 )
                             }
                         },
                     )
+                    val publishName = if (currentRecord.downloadSections.isNotBlank() &&
+                        currentRecord.fileName.isNotBlank()
+                    ) {
+                        val dot = currentRecord.fileName.lastIndexOf('.')
+                        val base = if (dot > 0) currentRecord.fileName.substring(0, dot) else currentRecord.fileName
+                        val ext = ytdlpResult.fileName.substringAfterLast('.', "mp4")
+                        "$base.$ext"
+                    } else {
+                        ytdlpResult.fileName
+                    }
                     val finalUri = publishCompletedFile(
                         partFile = ytdlpResult.outputFile,
-                        fileName = ytdlpResult.fileName,
+                        fileName = publishName,
                         mimeType = ytdlpResult.mimeType,
                         relativeSubdir = currentRecord.relativeSubdir,
                     )
                     deleteStagingFile(partFile.absolutePath)
                     val completedRecord = currentRecord.copy(
-                        fileName = ytdlpResult.fileName,
+                        fileName = publishName,
                         mimeType = ytdlpResult.mimeType,
                         contentUri = finalUri.toString(),
                         tempFilePath = "",
                         bytesDownloaded = ytdlpResult.totalBytes,
                         totalBytes = ytdlpResult.totalBytes,
                         progressPercent = 100,
+                        speedLabel = "",
+                        etaSeconds = -1L,
+                        downloadStage = "",
                         status = DownloadStatus.COMPLETED,
                         errorMessage = "",
                     )
@@ -839,6 +867,9 @@ class DownloadForegroundService : Service() {
         title: String,
         progressPercent: Int,
         activeCount: Int,
+        speedLabel: String = "",
+        etaSeconds: Long = -1L,
+        stageLabel: String = "",
     ): Notification {
         val openAppIntent = PendingIntent.getActivity(
             this,
@@ -850,10 +881,16 @@ class DownloadForegroundService : Service() {
         )
         val subtitle = if (activeCount > 1) {
             getString(R.string.download_notif_multiple, activeCount)
-        } else if (progressPercent >= 0) {
-            "$progressPercent%"
         } else {
-            getString(R.string.downloads_status_running)
+            val parts = buildList {
+                if (stageLabel.isNotBlank() && stageLabel != "Downloading...") {
+                    add(stageLabel)
+                }
+                if (progressPercent >= 0) add("$progressPercent%")
+                if (speedLabel.isNotBlank()) add(speedLabel)
+                if (etaSeconds > 0L) add("ETA ${formatEtaShort(etaSeconds)}")
+            }
+            if (parts.isNotEmpty()) parts.joinToString(" • ") else getString(R.string.downloads_status_running)
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
@@ -864,6 +901,17 @@ class DownloadForegroundService : Service() {
             .setContentIntent(openAppIntent)
             .setProgress(100, progressPercent.coerceAtLeast(0), progressPercent < 0)
             .build()
+    }
+
+    private fun formatEtaShort(seconds: Long): String {
+        val h = seconds / 3600L
+        val m = (seconds % 3600L) / 60L
+        val s = seconds % 60L
+        return when {
+            h > 0L -> String.format(java.util.Locale.US, "%d:%02d:%02d", h, m, s)
+            m > 0L -> String.format(java.util.Locale.US, "%dm %02ds", m, s)
+            else -> "${s}s"
+        }
     }
 
     private fun postTimeoutNotification(

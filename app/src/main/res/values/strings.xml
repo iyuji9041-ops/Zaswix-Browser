@@ -421,8 +421,16 @@
     <string name="cd_text_size_decrease">Decrease text size</string>
     <string name="cd_text_size_increase">Increase text size</string>
     <string name="cd_reader_mode_toggle">Toggle Reader Mode</string>
-    <string name="detected_media_loading_qualities">Fetching available resolutions…</string>
+    <string name="detected_media_loading_qualities">Fetching title, qualities, sizes &amp; CC…</string>
     <string name="detected_media_enrichment_hint">Format lookup note: %1$s</string>
+    <string name="detected_media_refresh">Refresh formats &amp; sizes</string>
+    <string name="detected_media_cc_label">Subtitles (CC)</string>
+    <string name="detected_media_thumb_label">Embed Thumb</string>
+    <string name="detected_media_trim_label">Trim Part</string>
+    <string name="detected_media_trim_hint">Select part of video to download</string>
+    <string name="detected_media_trim_exact">Exact frame cut</string>
+    <string name="detected_media_cc_auto">Auto (en + orig)</string>
+    <string name="detected_media_cc_all">All CC</string>
     <string name="settings_media_update_extractor_title">Video Engine (yt-dlp)</string>
     <string name="settings_media_update_extractor_desc">OTA update extractor rules for YouTube and streaming sites</string>
     <string name="ota_update_button_label">OTA Update</string>

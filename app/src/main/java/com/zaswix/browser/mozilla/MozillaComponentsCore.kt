@@ -36,6 +36,9 @@ data class DownloadExtraMetadata(
     val contentUri: String = "",
     val tempFilePath: String = "",
     val isPrivate: Boolean = false,
+    val speedLabel: String = "",
+    val etaSeconds: Long = -1L,
+    val downloadStage: String = "",
 )
 
 /**
@@ -119,6 +122,9 @@ class MozillaComponentsCore(context: Context) {
                     contentUri = record.contentUri,
                     tempFilePath = record.tempFilePath,
                     isPrivate = record.isPrivate,
+                    speedLabel = record.speedLabel,
+                    etaSeconds = record.etaSeconds,
+                    downloadStage = record.downloadStage,
                 )
             }
 

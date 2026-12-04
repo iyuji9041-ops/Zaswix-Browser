@@ -12,7 +12,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class YtDlpMediaEngineTest {
 
     @Test
@@ -148,5 +153,71 @@ class YtDlpMediaEngineTest {
         assertTrue(netscape.startsWith("# Netscape HTTP Cookie File"))
         assertTrue(netscape.contains(".example.com\tTRUE\t/\tTRUE\t2147483647\tsession_id\tabc123"))
         assertTrue(netscape.contains(".example.com\tTRUE\t/\tTRUE\t2147483647\ttheme\tdark"))
+    }
+
+    @Test
+    fun `parses -J single json metadata with tbr size fallback, subtitles, and thumbnail`() {
+        val rawJson = """
+            {
+              "title": "Sample Tech Review - YouTube",
+              "duration": 120,
+              "thumbnail": "https://i.ytimg.com/vi/abc123/maxresdefault.jpg",
+              "subtitles": {
+                "en": [{"ext": "vtt"}],
+                "hi": [{"ext": "vtt"}]
+              },
+              "automatic_captions": {
+                "es": [{"ext": "vtt"}],
+                "live_chat": []
+              },
+              "formats": [
+                {"vcodec": "avc1", "acodec": "none", "height": 1080, "tbr": 2000.0},
+                {"vcodec": "none", "acodec": "mp4a.40.2", "height": 0, "filesize": 2000000}
+              ]
+            }
+        """.trimIndent().replace("\n", " ")
+
+        val meta = YtDlpMediaEngine.parseSingleJsonMetadata(rawJson, "https://www.youtube.com/watch?v=abc123")
+        assertTrue(meta != null)
+        meta!!
+        assertEquals("Sample Tech Review", meta.title)
+        assertEquals(120.0, meta.durationSeconds, 0.01)
+        assertTrue(meta.availableSubtitles.containsAll(listOf("en", "hi", "es")))
+        assertFalse(meta.availableSubtitles.contains("live_chat"))
+        val topVariant = meta.variants.first()
+        assertEquals("1080p", topVariant.resolution)
+        // 2000 kbps * 120s = 30_000_000 bytes video + 2_000_000 bytes audio = 32_000_000 bytes
+        assertEquals(32_000_000L, topVariant.estimatedSizeBytes)
+        assertTrue(topVariant.label.contains("MB"))
+    }
+
+    @Test
+    fun `parses yt-dlp download progress line telemetry and clip byte estimate`() {
+        val dlUpdate = YtDlpMediaEngine.parseProgressLine(
+            progress = 42.5f,
+            etaInSeconds = 15L,
+            line = "[download]  42.5% of ~  50.00MiB at    2.35MiB/s ETA 00:15",
+        )
+        assertEquals(42, dlUpdate.percent)
+        assertEquals("2.35MiB/s", dlUpdate.speedLabel)
+        assertEquals(15L, dlUpdate.etaSeconds)
+        assertEquals("Downloading...", dlUpdate.stageLabel)
+        assertTrue(dlUpdate.reportedTotalBytes > 50_000_000L)
+
+        val mergeUpdate = YtDlpMediaEngine.parseProgressLine(
+            progress = -1f,
+            etaInSeconds = -1L,
+            line = "[Merger] Merging formats into \"output.mp4\"",
+            lastPercent = 98,
+        )
+        assertEquals(98, mergeUpdate.percent)
+        assertEquals("Merging FFmpeg...", mergeUpdate.stageLabel)
+
+        val clipBytes = com.zaswix.browser.engine.DownloadExecutor.estimateSectionBytes(
+            fullBytes = 100L * 1024L * 1024L,
+            totalDurationSeconds = 120.0,
+            sectionRange = "0:30-1:30",
+        )
+        assertEquals(50L * 1024L * 1024L, clipBytes)
     }
 }

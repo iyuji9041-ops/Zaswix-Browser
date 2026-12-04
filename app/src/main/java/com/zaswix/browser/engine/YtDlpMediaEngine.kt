@@ -15,16 +15,36 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.net.URI
 import java.util.Locale
+import kotlin.math.roundToLong
 
 data class YtDlpExtractedMetadata(
     val title: String,
     val posterUrl: String,
     val durationSeconds: Double,
     val variants: List<HlsVariant>,
+    val availableSubtitles: List<String> = emptyList(),
+)
+
+data class YtDlpDownloadOptions(
+    val includeSubtitles: Boolean = false,
+    val subtitleLanguages: String = "en,.*-orig",
+    val embedThumbnail: Boolean = true,
+    val downloadSections: String = "",
+    val forceKeyframesAtCuts: Boolean = false,
+)
+
+data class YtDlpProgressUpdate(
+    val percent: Int,
+    val stagingBytes: Long,
+    val reportedTotalBytes: Long = -1L,
+    val speedLabel: String = "",
+    val etaSeconds: Long = -1L,
+    val stageLabel: String = "",
 )
 
 data class YtDlpDownloadResult(
@@ -193,7 +213,8 @@ object YtDlpMediaEngine {
             lower.contains("n challenge") ||
             lower.contains("nsig") ||
             lower.contains("signature extraction") ||
-            lower.contains("http error 403")
+            lower.contains("http error 403") ||
+            lower.contains("sign in to confirm")
     }
 
     internal fun formatNetscapeCookieContents(pageUrl: String, rawCookie: String): String {
@@ -254,6 +275,10 @@ object YtDlpMediaEngine {
         isPrivate: Boolean,
     ): Result<YtDlpExtractedMetadata> = withContext(Dispatchers.IO) {
         val cleanUrl = sanitizeUrl(pageUrl)
+        // Ensure latest extractor rules if running on an un-updated bundled binary.
+        if (getInstalledVersion(context) == null) {
+            runCatching { updateExtractorResult(context) }
+        }
         val firstAttempt = runMetadataFetch(
             context = context,
             cleanUrl = cleanUrl,
@@ -291,12 +316,20 @@ object YtDlpMediaEngine {
         ensureInitialized(context)
         val cookieFile = createTempCookieFile(context, cleanUrl, cookie)
         try {
-            val request = YoutubeDLRequest(cleanUrl).apply {
+            fun buildBaseRequest(forDumpJson: Boolean): YoutubeDLRequest = YoutubeDLRequest(cleanUrl).apply {
                 addOption("--no-playlist")
+                addOption("--skip-download")
+                addOption("--quiet")
+                addOption("--ignore-errors")
                 addOption("--no-warnings")
+                addOption("--no-check-certificates")
+                addOption("--compat-options", "manifest-filesize-approx,no-youtube-unavailable-videos")
                 addOption("--socket-timeout", "15")
-                addOption("--retries", "3")
-                addOption("--extractor-retries", "3")
+                addOption("--retries", "2")
+                addOption("--extractor-retries", "2")
+                if (forDumpJson) {
+                    addOption("-J")
+                }
                 if (isPrivate) {
                     addOption("--no-cache-dir")
                 }
@@ -310,13 +343,29 @@ object YtDlpMediaEngine {
                     addOption("--cookies", cookieFile.absolutePath)
                 }
             }
-            val info = YoutubeDL.getInstance().getInfo(request)
-            val title = info.title?.trim()?.takeIf { it.isNotEmpty() }.orEmpty()
+
+            // Primary fast YTDLnis-style extraction via `-J` (retrieves formats, tbr, duration,
+            // thumbnails, and subtitles/auto-captions in one pass without strict DTO drops).
+            val dumpOut = runCatching {
+                YoutubeDL.getInstance().execute(buildBaseRequest(forDumpJson = true)).out
+            }.getOrNull()
+            val parsedJson = dumpOut?.let { parseSingleJsonMetadata(it, cleanUrl) }
+            if (parsedJson != null) {
+                return@runCatching parsedJson
+            }
+
+            // Fallback to structured getInfo API if stdout didn't yield a JSON document.
+            val info = YoutubeDL.getInstance().getInfo(buildBaseRequest(forDumpJson = false))
+            val title = info.title?.trim()
+                ?.replace(Regex("\\s*-\\s*YouTube$", RegexOption.IGNORE_CASE), "")
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                .orEmpty()
             val poster = info.thumbnail?.trim()?.takeIf {
                 it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
             }.orEmpty()
             val duration = info.duration.toDouble().let { if (it > 0.0) it else -1.0 }
-            val variants = buildVariantsFromVideoFormats(cleanUrl, info.formats.orEmpty())
+            val variants = buildVariantsFromVideoFormats(cleanUrl, info.formats.orEmpty(), duration)
             YtDlpExtractedMetadata(
                 title = title,
                 posterUrl = poster,
@@ -326,6 +375,113 @@ object YtDlpMediaEngine {
         } finally {
             runCatching { cookieFile?.delete() }
         }
+    }
+
+    internal fun parseSingleJsonMetadata(
+        rawOutput: String,
+        pageUrl: String,
+    ): YtDlpExtractedMetadata? {
+        val jsonLine = rawOutput.lineSequence()
+            .map { it.trim() }
+            .lastOrNull { it.startsWith("{") && it.endsWith("}") }
+            ?: return null
+
+        val root = runCatching { JSONObject(jsonLine) }.getOrNull() ?: return null
+        val targetObj = if (!root.has("formats") && root.has("entries")) {
+            val entries = root.optJSONArray("entries")
+            if (entries != null && entries.length() > 0) entries.optJSONObject(0) ?: root else root
+        } else {
+            root
+        }
+
+        val rawTitle = listOf("title", "alt_title", "fulltitle", "webpage_url_basename")
+            .firstNotNullOfOrNull { key ->
+                targetObj.optString(key).trim().takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            }.orEmpty()
+        val title = rawTitle
+            .replace(Regex("\\s*-\\s*YouTube$", RegexOption.IGNORE_CASE), "")
+            .trim()
+
+        var poster = targetObj.optString("thumbnail").trim()
+        if (!poster.startsWith("http://", ignoreCase = true) && !poster.startsWith("https://", ignoreCase = true)) {
+            poster = ""
+            val thumbs = targetObj.optJSONArray("thumbnails")
+            if (thumbs != null && thumbs.length() > 0) {
+                for (i in thumbs.length() - 1 downTo 0) {
+                    val urlCandidate = thumbs.optJSONObject(i)?.optString("url")?.trim().orEmpty()
+                    if (urlCandidate.startsWith("http://", ignoreCase = true) ||
+                        urlCandidate.startsWith("https://", ignoreCase = true)
+                    ) {
+                        poster = urlCandidate
+                        break
+                    }
+                }
+            }
+        }
+
+        val duration = targetObj.optDouble("duration", -1.0)
+            .let { if (it.isNaN() || it <= 0.0) -1.0 else it }
+
+        val formatSummaries = buildList {
+            val formatsArr = targetObj.optJSONArray("formats")
+            if (formatsArr != null) {
+                for (i in 0 until formatsArr.length()) {
+                    val fmt = formatsArr.optJSONObject(i) ?: continue
+                    val note = fmt.optString("format_note")
+                    if (note.contains("storyboard", ignoreCase = true)) continue
+                    val exact = fmt.optLong("filesize", -1L).takeIf { it > 0L }
+                    val approx = fmt.optLong("filesize_approx", -1L).takeIf { it > 0L }
+                    val tbr = fmt.optDouble("tbr", 0.0).let { if (it.isNaN() || it <= 0.0) 0.0 else it }
+                    val height = fmt.optInt("height", 0).coerceAtLeast(0)
+                    add(
+                        YtDlpFormatSummary(
+                            vcodec = fmt.optString("vcodec", "").takeIf { !it.equals("null", ignoreCase = true) }.orEmpty(),
+                            acodec = fmt.optString("acodec", "").takeIf { !it.equals("null", ignoreCase = true) }.orEmpty(),
+                            height = height,
+                            sizeBytes = exact ?: approx ?: 0L,
+                            tbrKbps = tbr,
+                        ),
+                    )
+                }
+            }
+        }
+
+        val subtitleCodes = linkedSetOf<String>()
+        listOf("subtitles", "automatic_captions").forEach { key ->
+            val obj = targetObj.optJSONObject(key)
+            if (obj != null) {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val code = keys.next().trim()
+                    if (code.isNotEmpty() && !code.equals("live_chat", ignoreCase = true)) {
+                        subtitleCodes.add(code)
+                    }
+                }
+            }
+        }
+        val priorityLangs = listOf("en", "en-US", "en-GB", "hi", "es", "fr", "de", "ja", "ko", "pt", "ar", "ru")
+        val sortedSubtitles = subtitleCodes.sortedWith(
+            compareBy<String>(
+                { code ->
+                    val idx = priorityLangs.indexOfFirst { code.equals(it, ignoreCase = true) }
+                    if (idx >= 0) idx else Int.MAX_VALUE
+                },
+                { it.lowercase(Locale.US) },
+            ),
+        ).take(24)
+
+        val variants = buildVariantsFromFormatSummaries(pageUrl, formatSummaries, duration)
+        if (title.isEmpty() && poster.isEmpty() && formatSummaries.isEmpty()) {
+            return null
+        }
+
+        return YtDlpExtractedMetadata(
+            title = title,
+            posterUrl = poster,
+            durationSeconds = duration,
+            variants = variants,
+            availableSubtitles = sortedSubtitles,
+        )
     }
 
     suspend fun downloadWithYtDlp(
@@ -339,7 +495,8 @@ object YtDlpMediaEngine {
         referer: String,
         isPrivate: Boolean,
         processId: String,
-        onProgress: suspend (progressPercent: Int, stagingBytes: Long) -> Unit,
+        downloadOptions: YtDlpDownloadOptions = YtDlpDownloadOptions(),
+        onProgress: suspend (YtDlpProgressUpdate) -> Unit,
     ): YtDlpDownloadResult = withContext(Dispatchers.IO) {
         val cleanUrl = sanitizeUrl(pageUrl)
         // If yt-dlp has never been OTA-updated yet (bundled AAR binary), pull the latest extractor
@@ -360,6 +517,7 @@ object YtDlpMediaEngine {
                 referer = referer,
                 isPrivate = isPrivate,
                 processId = processId,
+                downloadOptions = downloadOptions,
                 onProgress = onProgress,
             )
         } catch (ce: CancellationException) {
@@ -385,6 +543,7 @@ object YtDlpMediaEngine {
                     referer = referer,
                     isPrivate = isPrivate,
                     processId = processId,
+                    downloadOptions = downloadOptions,
                     onProgress = onProgress,
                 )
             }
@@ -404,6 +563,7 @@ object YtDlpMediaEngine {
                         referer = referer,
                         isPrivate = isPrivate,
                         processId = processId,
+                        downloadOptions = downloadOptions,
                         onProgress = onProgress,
                     )
                 }
@@ -424,7 +584,8 @@ object YtDlpMediaEngine {
         referer: String,
         isPrivate: Boolean,
         processId: String,
-        onProgress: suspend (progressPercent: Int, stagingBytes: Long) -> Unit,
+        downloadOptions: YtDlpDownloadOptions,
+        onProgress: suspend (YtDlpProgressUpdate) -> Unit,
     ): YtDlpDownloadResult {
         ensureInitialized(context)
         if (!workDir.exists()) {
@@ -432,12 +593,15 @@ object YtDlpMediaEngine {
         }
 
         val cleanAudioExt = audioFormat.trim().lowercase(Locale.US)
+        val cleanSection = downloadOptions.downloadSections.trim().removePrefix("*")
         val cookieFile = createTempCookieFile(context, cleanUrl, cookie)
         val request = YoutubeDLRequest(cleanUrl).apply {
             addOption("--no-playlist")
             addOption("--no-warnings")
             addOption("--no-mtime")
+            addOption("--no-check-certificates")
             addOption("--restrict-filenames")
+            addOption("--newline")
             addOption("-N", "4")
             addOption("--retries", "8")
             addOption("--fragment-retries", "8")
@@ -456,6 +620,18 @@ object YtDlpMediaEngine {
             if (cookieFile != null && cookieFile.exists()) {
                 addOption("--cookies", cookieFile.absolutePath)
             }
+            if (cleanSection.isNotEmpty()) {
+                addOption("--download-sections", "*$cleanSection")
+                if (downloadOptions.forceKeyframesAtCuts) {
+                    addOption("--force-keyframes-at-cuts")
+                }
+                // Seekable progressive streams cut far faster than segmented manifests (YTDLnis pattern).
+                addOption("-S", "proto:https")
+            }
+            if (downloadOptions.embedThumbnail && cleanAudioExt != "wav") {
+                addOption("--embed-thumbnail")
+                addOption("--convert-thumbnails", "jpg")
+            }
             if (cleanAudioExt.isNotEmpty()) {
                 addOption("-f", "bestaudio/best")
                 addOption("-x")
@@ -465,28 +641,50 @@ object YtDlpMediaEngine {
                 if (forceMergeMp4) {
                     addOption("--merge-output-format", "mp4")
                 }
+                if (downloadOptions.includeSubtitles) {
+                    addOption("--write-subs")
+                    addOption("--write-auto-subs")
+                    addOption("--embed-subs")
+                    addOption("--sub-format", "srt/vtt/best")
+                    addOption("--sub-langs", downloadOptions.subtitleLanguages.ifBlank { "en,.*-orig" })
+                }
             }
         }
 
-        val progressChannel = Channel<Int>(Channel.CONFLATED)
+        val progressChannel = Channel<YtDlpProgressUpdate>(Channel.CONFLATED)
         var lastEmitMs = 0L
+        var lastKnownPercent = -1
+        var lastKnownTotalBytes = -1L
+        var lastKnownStage = "Preparing..."
         try {
             coroutineScope {
                 val progressJob = launch(Dispatchers.IO) {
-                    for (pct in progressChannel) {
+                    for (update in progressChannel) {
                         val bytesOnDisk = workDir.walkTopDown()
                             .filter { it.isFile }
                             .sumOf { it.length() }
-                        onProgress(pct, bytesOnDisk)
+                        onProgress(update.copy(stagingBytes = bytesOnDisk))
                     }
                 }
                 try {
-                    YoutubeDL.getInstance().execute(request, processId) { progress, _, _ ->
+                    YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
+                        val parsed = parseProgressLine(
+                            progress = progress,
+                            etaInSeconds = etaInSeconds,
+                            line = line,
+                            lastPercent = lastKnownPercent,
+                            lastTotalBytes = lastKnownTotalBytes,
+                            lastStage = lastKnownStage,
+                        )
+                        if (parsed.percent >= 0) lastKnownPercent = parsed.percent
+                        if (parsed.reportedTotalBytes > 0L) lastKnownTotalBytes = parsed.reportedTotalBytes
+                        if (parsed.stageLabel.isNotBlank()) lastKnownStage = parsed.stageLabel
+
                         val now = System.currentTimeMillis()
-                        if (now - lastEmitMs >= PROGRESS_EMIT_INTERVAL_MS || progress >= 99.5f) {
+                        val stageChanged = parsed.stageLabel.isNotBlank() && parsed.stageLabel != "Downloading..."
+                        if (now - lastEmitMs >= PROGRESS_EMIT_INTERVAL_MS || progress >= 99.5f || stageChanged) {
                             lastEmitMs = now
-                            val pct = if (progress >= 0f) progress.toInt().coerceIn(0, 100) else -1
-                            progressChannel.trySend(pct)
+                            progressChannel.trySend(parsed)
                         }
                     }
                 } finally {
@@ -636,11 +834,84 @@ object YtDlpMediaEngine {
         val acodec: String,
         val height: Int,
         val sizeBytes: Long,
+        val tbrKbps: Double = 0.0,
     )
+
+    internal fun parseProgressLine(
+        progress: Float,
+        etaInSeconds: Long,
+        line: String,
+        lastPercent: Int = -1,
+        lastTotalBytes: Long = -1L,
+        lastStage: String = "",
+    ): YtDlpProgressUpdate {
+        val trimmed = line.trim()
+        val speedMatch = SPEED_REGEX.find(trimmed)?.groupValues?.getOrNull(1).orEmpty()
+        val parsedTotal = parseReportedTotalBytes(trimmed).takeIf { it > 0L } ?: lastTotalBytes
+        val parsedEta = when {
+            etaInSeconds >= 0L -> etaInSeconds
+            else -> parseEtaSeconds(trimmed)
+        }
+        val stage = when {
+            trimmed.contains("[Merger]", ignoreCase = true) ||
+                trimmed.contains("Merging formats", ignoreCase = true) ||
+                trimmed.contains("[ffmpeg]", ignoreCase = true) ||
+                trimmed.startsWith("size=", ignoreCase = true) -> "Merging FFmpeg..."
+            trimmed.contains("[ExtractAudio]", ignoreCase = true) -> "Converting audio..."
+            trimmed.contains("[EmbedSubtitle]", ignoreCase = true) ||
+                trimmed.contains("Writing video subtitles", ignoreCase = true) -> "Embedding subtitles..."
+            trimmed.contains("[EmbedThumbnail]", ignoreCase = true) -> "Embedding thumbnail..."
+            trimmed.contains("[download]", ignoreCase = true) -> "Downloading..."
+            trimmed.contains("[info]", ignoreCase = true) -> "Preparing stream..."
+            trimmed.contains("Downloading webpage", ignoreCase = true) -> "Extracting stream..."
+            else -> lastStage
+        }
+        val pct = when {
+            progress >= 0f -> progress.toInt().coerceIn(0, 100)
+            stage == "Merging FFmpeg..." || stage == "Embedding subtitles..." || stage == "Embedding thumbnail..." ->
+                if (lastPercent >= 0) lastPercent.coerceIn(95, 99) else 95
+            else -> lastPercent
+        }
+        return YtDlpProgressUpdate(
+            percent = pct,
+            stagingBytes = 0L,
+            reportedTotalBytes = parsedTotal,
+            speedLabel = speedMatch,
+            etaSeconds = parsedEta,
+            stageLabel = stage,
+        )
+    }
+
+    private fun parseReportedTotalBytes(line: String): Long {
+        val match = TOTAL_SIZE_REGEX.find(line) ?: return -1L
+        val num = match.groupValues.getOrNull(1)?.toDoubleOrNull() ?: return -1L
+        val unit = match.groupValues.getOrNull(2).orEmpty().uppercase(Locale.US)
+        val multiplier = when (unit) {
+            "GIB" -> 1024.0 * 1024.0 * 1024.0
+            "MIB" -> 1024.0 * 1024.0
+            "KIB" -> 1024.0
+            "GB" -> 1_000_000_000.0
+            "MB" -> 1_000_000.0
+            "KB" -> 1_000.0
+            else -> 1.0
+        }
+        return (num * multiplier).roundToLong().takeIf { it > 0L } ?: -1L
+    }
+
+    private fun parseEtaSeconds(line: String): Long {
+        val match = ETA_REGEX.find(line) ?: return -1L
+        val parts = match.groupValues.getOrNull(1)?.split(':') ?: return -1L
+        return when (parts.size) {
+            2 -> (parts[0].toLongOrNull() ?: 0L) * 60L + (parts[1].toLongOrNull() ?: 0L)
+            3 -> (parts[0].toLongOrNull() ?: 0L) * 3600L + (parts[1].toLongOrNull() ?: 0L) * 60L + (parts[2].toLongOrNull() ?: 0L)
+            else -> -1L
+        }
+    }
 
     internal fun buildVariantsFromVideoFormats(
         pageUrl: String,
         formats: List<VideoFormat>,
+        durationSeconds: Double = -1.0,
     ): List<HlsVariant> {
         val summaries = formats.map { fmt ->
             val size = fmt.fileSize.takeIf { it > 0L }
@@ -651,35 +922,44 @@ object YtDlpMediaEngine {
                 acodec = fmt.acodec.orEmpty(),
                 height = fmt.height,
                 sizeBytes = size,
+                tbrKbps = fmt.tbr.toDouble().let { if (it > 0.0) it else 0.0 },
             )
         }
-        return buildVariantsFromFormatSummaries(pageUrl, summaries)
+        return buildVariantsFromFormatSummaries(pageUrl, summaries, durationSeconds)
     }
 
     internal fun buildVariantsFromFormatSummaries(
         pageUrl: String,
         formats: List<YtDlpFormatSummary>,
+        durationSeconds: Double = -1.0,
     ): List<HlsVariant> {
-        var bestAudioSize = 0L
-        val maxVideoSizeByHeight = linkedMapOf<Int, Long>()
-
-        for (fmt in formats) {
-            val vcodec = fmt.vcodec
-            val acodec = fmt.acodec
-            val size = fmt.sizeBytes
-
-            val isAudioOnly = vcodec.equals("none", ignoreCase = true) && !acodec.equals("none", ignoreCase = true)
-            if (isAudioOnly) {
-                if (size > bestAudioSize) {
-                    bestAudioSize = size
-                }
-                continue
+        fun resolvedFormatSize(fmt: YtDlpFormatSummary): Long {
+            if (fmt.sizeBytes > 0L) return fmt.sizeBytes
+            if (fmt.tbrKbps > 0.0 && durationSeconds > 0.0) {
+                return ((fmt.tbrKbps * 1000.0 / 8.0) * durationSeconds).roundToLong().coerceAtLeast(0L)
             }
+            return 0L
+        }
 
+        // Two-pass computation so bestAudioSize is always known regardless of JSON format ordering.
+        var bestAudioSize = 0L
+        for (fmt in formats) {
+            val isAudioOnly = fmt.vcodec.equals("none", ignoreCase = true) && !fmt.acodec.equals("none", ignoreCase = true)
+            if (isAudioOnly) {
+                val sz = resolvedFormatSize(fmt)
+                if (sz > bestAudioSize) {
+                    bestAudioSize = sz
+                }
+            }
+        }
+
+        val maxVideoSizeByHeight = linkedMapOf<Int, Long>()
+        for (fmt in formats) {
             val height = fmt.height
             if (height >= 144) {
+                val size = resolvedFormatSize(fmt)
                 val prev = maxVideoSizeByHeight[height] ?: 0L
-                val combinedSize = if (acodec.equals("none", ignoreCase = true) && size > 0L && bestAudioSize > 0L) {
+                val combinedSize = if (fmt.acodec.equals("none", ignoreCase = true) && size > 0L && bestAudioSize > 0L) {
                     size + bestAudioSize
                 } else {
                     size
@@ -708,6 +988,7 @@ object YtDlpMediaEngine {
                 resolution = "${h}p",
                 label = label,
                 formatSelector = videoSelectorForMaxHeight(h),
+                estimatedSizeBytes = approxBytes.takeIf { it > 0L } ?: -1L,
             )
         }
 
@@ -721,15 +1002,21 @@ object YtDlpMediaEngine {
                 label = audioM4aLabel,
                 formatSelector = "bestaudio/best",
                 audioFormat = "m4a",
+                estimatedSizeBytes = bestAudioSize.takeIf { it > 0L } ?: -1L,
             ),
             HlsVariant(
                 url = pageUrl,
                 label = audioMp3Label,
                 formatSelector = "bestaudio/best",
                 audioFormat = "mp3",
+                estimatedSizeBytes = bestAudioSize.takeIf { it > 0L } ?: -1L,
             ),
         )
     }
+
+    private val SPEED_REGEX = Regex("\\bat\\s+([\\d.]+\\s*[KMGTP]?i?B/s)", RegexOption.IGNORE_CASE)
+    private val TOTAL_SIZE_REGEX = Regex("\\bof\\s+~?\\s*([\\d.]+)\\s*(GiB|MiB|KiB|GB|MB|KB|B)\\b", RegexOption.IGNORE_CASE)
+    private val ETA_REGEX = Regex("\\bETA\\s+(\\d{1,2}:\\d{2}(?::\\d{2})?)\\b", RegexOption.IGNORE_CASE)
 
     internal fun videoSelectorForMaxHeight(height: Int): String {
         return "bestvideo[height<=$height][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=$height]+bestaudio/best[height<=$height]/best[ext=mp4]/best"

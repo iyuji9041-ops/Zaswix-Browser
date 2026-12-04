@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -501,6 +502,7 @@ fun BrowserScreen(
                             playbackOk
 
                         if (showMediaFab) {
+                            val isExtractingMedia = tabMedia.any { it.isEnrichingFormats }
                             FloatingMediaDownloadButton(
                                 downloadableCount = downloadableCount,
                                 snapRight = uiState.preferences.mediaButtonSnapRight,
@@ -510,6 +512,7 @@ fun BrowserScreen(
                                 },
                                 onClick = { viewModel.openModal(ActiveModal.DETECTED_MEDIA) },
                                 onLongPressHideForSite = { viewModel.hideMediaButtonForCurrentSite() },
+                                isExtracting = isExtractingMedia,
                             )
                         }
                     }
@@ -518,13 +521,13 @@ fun BrowserScreen(
         }
 
         if (!isFullScreen) {
-            // In-app private download progress banner (replaces Android system DownloadManager notification)
-            val activePrivateDownload = uiState.downloads.firstOrNull {
-                it.isPrivate && it.status == DownloadStatus.DOWNLOADING
+            // Live in-app download progress banner for both normal (yt-dlp/HTTP) and private downloads
+            val activeDownload = uiState.downloads.firstOrNull {
+                it.status == DownloadStatus.DOWNLOADING
             }
-            if (activePrivateDownload != null && pendingPopup == null) {
-                PrivateDownloadProgressBanner(
-                    record = activePrivateDownload,
+            if (activeDownload != null && pendingPopup == null) {
+                ActiveDownloadProgressBanner(
+                    record = activeDownload,
                     onOpenDownloads = { viewModel.openModal(ActiveModal.DOWNLOADS) },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -1052,8 +1055,8 @@ fun BrowserScreen(
             DetectedMediaSheet(
                 items = activeMediaList,
                 onDismiss = { viewModel.dismissModal() },
-                onDownloadMedia = { media, variant ->
-                    viewModel.downloadDetectedMedia(media, variant)
+                onDownloadMedia = { media, variant, options ->
+                    viewModel.downloadDetectedMedia(media, variant, options)
                 },
                 onCopyLink = { url ->
                     copyTextToClipboard(context, url)
@@ -1069,6 +1072,7 @@ fun BrowserScreen(
                 otaUpdateStatus = otaUpdateStatus,
                 isUpdatingExtractor = isUpdatingExtractor,
                 onOtaUpdate = { viewModel.updateYtDlpExtractor() },
+                onRefreshMetadata = { viewModel.refreshDetectedMediaMetadata() },
             )
         }
 
@@ -1260,19 +1264,55 @@ fun BrowserScreen(
 }
 
 @Composable
-private fun PrivateDownloadProgressBanner(
+private fun ActiveDownloadProgressBanner(
     record: DownloadRecord,
     onOpenDownloads: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val progressLabel = when {
-        record.bytesDownloaded > 0L && record.totalBytes > 0L -> {
-            "${Formatter.formatShortFileSize(context, record.bytesDownloaded)} / " +
-                Formatter.formatShortFileSize(context, record.totalBytes)
+    val progressLabel = remember(
+        record.bytesDownloaded,
+        record.totalBytes,
+        record.progressPercent,
+        record.speedLabel,
+        record.etaSeconds,
+        record.downloadStage,
+    ) {
+        val parts = mutableListOf<String>()
+        if (record.downloadStage.isNotBlank()) {
+            parts.add(record.downloadStage)
         }
-        record.bytesDownloaded > 0L -> Formatter.formatShortFileSize(context, record.bytesDownloaded)
-        else -> stringResource(R.string.downloads_status_running)
+        if (record.progressPercent in 0..100) {
+            parts.add("${record.progressPercent}%")
+        }
+        when {
+            record.bytesDownloaded > 0L && record.totalBytes > 0L -> {
+                parts.add(
+                    "${Formatter.formatShortFileSize(context, record.bytesDownloaded)} / " +
+                        Formatter.formatShortFileSize(context, record.totalBytes),
+                )
+            }
+            record.bytesDownloaded > 0L -> {
+                parts.add(Formatter.formatShortFileSize(context, record.bytesDownloaded))
+            }
+        }
+        if (record.speedLabel.isNotBlank()) {
+            parts.add(record.speedLabel)
+        }
+        if (record.etaSeconds > 0L) {
+            val mins = record.etaSeconds / 60L
+            val secs = record.etaSeconds % 60L
+            val etaStr = if (mins > 0L) "${mins}m ${secs}s" else "${secs}s"
+            parts.add("ETA $etaStr")
+        }
+        if (parts.isEmpty()) context.getString(R.string.downloads_status_running) else parts.joinToString(" • ")
+    }
+
+    val prefixTag = if (record.isPrivate) "${stringResource(R.string.downloads_private_badge)}  |  " else ""
+    val fraction = when {
+        record.totalBytes > 0L -> (record.bytesDownloaded.toFloat() / record.totalBytes.toFloat()).coerceIn(0f, 1f)
+        record.progressPercent in 0..100 -> (record.progressPercent / 100f).coerceIn(0f, 1f)
+        else -> null
     }
 
     Surface(
@@ -1284,7 +1324,9 @@ private fun PrivateDownloadProgressBanner(
         shadowElevation = 6.dp,
         modifier = modifier
             .fillMaxWidth()
-            .testTag("private_download_progress_banner"),
+            .testTag(
+                if (record.isPrivate) "private_download_progress_banner" else "active_download_progress_banner",
+            ),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -1295,9 +1337,9 @@ private fun PrivateDownloadProgressBanner(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.VisibilityOff,
-                    contentDescription = stringResource(R.string.cd_incognito_active),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    imageVector = if (record.isPrivate) Icons.Rounded.VisibilityOff else Icons.Rounded.Download,
+                    contentDescription = if (record.isPrivate) stringResource(R.string.cd_incognito_active) else null,
+                    tint = if (record.isPrivate) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(18.dp),
                 )
                 Column(modifier = Modifier.weight(1f)) {
@@ -1309,7 +1351,7 @@ private fun PrivateDownloadProgressBanner(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "${stringResource(R.string.downloads_private_badge)}  |  $progressLabel",
+                        text = "$prefixTag$progressLabel",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -1317,23 +1359,21 @@ private fun PrivateDownloadProgressBanner(
                     )
                 }
             }
-            if (record.totalBytes > 0L) {
+            if (fraction != null) {
                 LinearProgressIndicator(
-                    progress = {
-                        (record.bytesDownloaded.toFloat() / record.totalBytes.toFloat()).coerceIn(0f, 1f)
-                    },
+                    progress = { fraction },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(2.dp),
-                    color = MaterialTheme.colorScheme.onSurface,
+                        .height(3.dp),
+                    color = MaterialTheme.colorScheme.primary,
                     trackColor = MaterialTheme.colorScheme.outlineVariant,
                 )
             } else {
                 LinearProgressIndicator(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(2.dp),
-                    color = MaterialTheme.colorScheme.onSurface,
+                        .height(3.dp),
+                    color = MaterialTheme.colorScheme.primary,
                     trackColor = MaterialTheme.colorScheme.outlineVariant,
                 )
             }

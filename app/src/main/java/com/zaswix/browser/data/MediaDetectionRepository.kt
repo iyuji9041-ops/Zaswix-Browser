@@ -37,6 +37,7 @@ data class HlsVariant(
     val label: String,
     val formatSelector: String = "",
     val audioFormat: String = "",
+    val estimatedSizeBytes: Long = -1L,
 )
 
 data class DetectedMedia(
@@ -62,6 +63,7 @@ data class DetectedMedia(
     val isExtractorEnriched: Boolean = false,
     val isEnrichingFormats: Boolean = false,
     val enrichmentError: String = "",
+    val availableSubtitles: List<String> = emptyList(),
 ) {
     val isDownloadable: Boolean
         get() = !drm
@@ -195,21 +197,28 @@ class MediaDetectionRepository(
 
     fun updateTitleForPage(tabId: String, pageUrl: String, newTitle: String) {
         val clean = newTitle.trim()
+            .replace(Regex("\\s*-\\s*YouTube$", RegexOption.IGNORE_CASE), "")
+            .trim()
         if (clean.isEmpty()) return
+        val sanitizedPageUrl = YtDlpMediaEngine.sanitizeUrl(pageUrl)
         val epoch = tabEpochs[tabId] ?: 0L
         val current = _mediaByTab.value[tabId].orEmpty()
         current.filter {
             it.mediaType == DetectedMediaType.YTDLP &&
                 !it.isExtractorEnriched &&
-                (it.url == pageUrl || it.pageUrl == pageUrl)
+                (it.url == pageUrl ||
+                    it.pageUrl == pageUrl ||
+                    YtDlpMediaEngine.sanitizeUrl(it.url) == sanitizedPageUrl ||
+                    YtDlpMediaEngine.sanitizeUrl(it.pageUrl) == sanitizedPageUrl)
         }.forEach { item ->
             upsertMediaForTab(tabId, epoch, item.copy(title = clean))
         }
     }
 
     /**
-     * Fetches exact resolutions, file sizes, thumbnail, and duration via yt-dlp when the user
-     * opens DetectedMediaSheet on a watch/MSE page. Guarded by tab epoch so navigation discards stale results.
+     * Fetches exact resolutions, file sizes, thumbnail, duration, and available subtitles via yt-dlp
+     * when the user opens DetectedMediaSheet on a watch/MSE page. Guarded by tab epoch so navigation
+     * discards stale results.
      */
     fun enrichYtDlpForTab(tabId: String, context: Context, forceRetry: Boolean = false) {
         val candidates = _mediaByTab.value[tabId].orEmpty()
@@ -245,6 +254,9 @@ class MediaDetectionRepository(
                     val latest = _mediaByTab.value[tabId].orEmpty().firstOrNull { it.url == item.url } ?: item
                     metaResult.fold(
                         onSuccess = { meta ->
+                            val nextVariants = if (meta.variants.isNotEmpty()) meta.variants else latest.hlsVariants
+                            val topSizeBytes = nextVariants.firstOrNull { it.estimatedSizeBytes > 0L }?.estimatedSizeBytes
+                                ?: latest.contentLength
                             upsertMediaForTab(
                                 tabId,
                                 epoch,
@@ -252,7 +264,13 @@ class MediaDetectionRepository(
                                     title = meta.title.ifBlank { latest.title },
                                     poster = meta.posterUrl.ifBlank { latest.poster },
                                     durationSeconds = if (meta.durationSeconds > 0.0) meta.durationSeconds else latest.durationSeconds,
-                                    hlsVariants = if (meta.variants.isNotEmpty()) meta.variants else latest.hlsVariants,
+                                    hlsVariants = nextVariants,
+                                    contentLength = topSizeBytes,
+                                    availableSubtitles = if (meta.availableSubtitles.isNotEmpty()) {
+                                        meta.availableSubtitles
+                                    } else {
+                                        latest.availableSubtitles
+                                    },
                                     isExtractorEnriched = true,
                                     isEnrichingFormats = false,
                                     enrichmentError = "",
@@ -346,7 +364,18 @@ class MediaDetectionRepository(
                 when (val parsed = parseHlsPlaylist(playlistText, resolvedUrl)) {
                     is HlsPlaylistInfo.Master -> {
                         isHlsMaster = true
-                        hlsVariants = parsed.variants
+                        hlsVariants = if (durationSeconds > 0.0) {
+                            parsed.variants.map { variant ->
+                                val estBytes = if (variant.bandwidth > 0L) {
+                                    ((variant.bandwidth / 8.0) * durationSeconds).toLong()
+                                } else {
+                                    -1L
+                                }
+                                variant.copy(estimatedSizeBytes = estBytes)
+                            }
+                        } else {
+                            parsed.variants
+                        }
                         hasDrm = hasDrm || parsed.hasUnsupportedDrm
                     }
 
@@ -360,12 +389,18 @@ class MediaDetectionRepository(
             }
         }
 
+        val resolvedContentLength = if (mediaType == DetectedMediaType.HLS) {
+            hlsVariants.firstOrNull { it.estimatedSizeBytes > 0L }?.estimatedSizeBytes ?: -1L
+        } else {
+            contentLength
+        }
+
         return createInitialItem(raw).copy(
             url = resolvedUrl,
             mediaType = mediaType,
             referer = referer,
             contentType = contentType,
-            contentLength = contentLength,
+            contentLength = resolvedContentLength,
             durationSeconds = durationSeconds,
             drm = hasDrm,
             hlsVariants = hlsVariants,

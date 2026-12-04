@@ -233,22 +233,32 @@ fun DownloadsSheet(
                 ) {
                     items(items = downloads, key = { it.id }) { record ->
                         val sizeText = when {
-                            (record.status == DownloadStatus.DOWNLOADING ||
-                                record.status == DownloadStatus.PAUSED) &&
-                                record.bytesDownloaded > 0L &&
-                                record.totalBytes > 0L -> {
-                                "${Formatter.formatShortFileSize(context, record.bytesDownloaded)} / " +
-                                    Formatter.formatShortFileSize(context, record.totalBytes)
-                            }
-                            (record.status == DownloadStatus.DOWNLOADING ||
-                                record.status == DownloadStatus.PAUSED) &&
-                                record.progressPercent in 0..100 -> {
-                                val bytesPart = if (record.bytesDownloaded > 0L) {
-                                    " (${Formatter.formatShortFileSize(context, record.bytesDownloaded)})"
-                                } else {
-                                    ""
+                            record.status == DownloadStatus.DOWNLOADING ||
+                                record.status == DownloadStatus.PAUSED -> {
+                                val parts = mutableListOf<String>()
+                                if (record.downloadStage.isNotBlank()) parts.add(record.downloadStage)
+                                if (record.progressPercent in 0..100) parts.add("${record.progressPercent}%")
+                                when {
+                                    record.bytesDownloaded > 0L && record.totalBytes > 0L -> {
+                                        parts.add(
+                                            "${Formatter.formatShortFileSize(context, record.bytesDownloaded)} / " +
+                                                Formatter.formatShortFileSize(context, record.totalBytes),
+                                        )
+                                    }
+                                    record.bytesDownloaded > 0L -> {
+                                        parts.add(Formatter.formatShortFileSize(context, record.bytesDownloaded))
+                                    }
+                                    record.totalBytes > 0L -> {
+                                        parts.add(Formatter.formatShortFileSize(context, record.totalBytes))
+                                    }
                                 }
-                                "${record.progressPercent}%$bytesPart"
+                                if (record.speedLabel.isNotBlank()) parts.add(record.speedLabel)
+                                if (record.etaSeconds > 0L) {
+                                    val mins = record.etaSeconds / 60L
+                                    val secs = record.etaSeconds % 60L
+                                    parts.add("ETA " + if (mins > 0L) "${mins}m ${secs}s" else "${secs}s")
+                                }
+                                parts.joinToString(" • ")
                             }
                             record.bytesDownloaded > 0L -> {
                                 Formatter.formatShortFileSize(context, record.bytesDownloaded)

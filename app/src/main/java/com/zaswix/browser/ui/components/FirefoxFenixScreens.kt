@@ -1363,17 +1363,27 @@ private fun FenixDownloadRowCard(
 ) {
     val totalBytes = state.contentLength ?: -1L
     val sizeText = when {
-        (state.status == DownloadState.Status.DOWNLOADING || state.status == DownloadState.Status.PAUSED) &&
-            state.currentBytesCopied > 0L && totalBytes > 0L ->
-            "${Formatter.formatShortFileSize(context, state.currentBytesCopied)} / ${Formatter.formatShortFileSize(context, totalBytes)}"
-        extra.progressPercent in 0..100 &&
-            (state.status == DownloadState.Status.DOWNLOADING || state.status == DownloadState.Status.PAUSED) -> {
-            val bytesStr = if (state.currentBytesCopied > 0L) {
-                " (${Formatter.formatShortFileSize(context, state.currentBytesCopied)})"
-            } else {
-                ""
+        state.status == DownloadState.Status.DOWNLOADING || state.status == DownloadState.Status.PAUSED -> {
+            val parts = mutableListOf<String>()
+            if (extra.downloadStage.isNotBlank()) parts.add(extra.downloadStage)
+            if (extra.progressPercent in 0..100) parts.add("${extra.progressPercent}%")
+            when {
+                state.currentBytesCopied > 0L && totalBytes > 0L ->
+                    parts.add(
+                        "${Formatter.formatShortFileSize(context, state.currentBytesCopied)} / ${Formatter.formatShortFileSize(context, totalBytes)}",
+                    )
+                state.currentBytesCopied > 0L ->
+                    parts.add(Formatter.formatShortFileSize(context, state.currentBytesCopied))
+                totalBytes > 0L ->
+                    parts.add(Formatter.formatShortFileSize(context, totalBytes))
             }
-            "${extra.progressPercent}%$bytesStr"
+            if (extra.speedLabel.isNotBlank()) parts.add(extra.speedLabel)
+            if (extra.etaSeconds > 0L) {
+                val mins = extra.etaSeconds / 60L
+                val secs = extra.etaSeconds % 60L
+                parts.add("ETA " + if (mins > 0L) "${mins}m ${secs}s" else "${secs}s")
+            }
+            parts.joinToString(" • ")
         }
         state.currentBytesCopied > 0L -> Formatter.formatShortFileSize(context, state.currentBytesCopied)
         totalBytes > 0L -> Formatter.formatShortFileSize(context, totalBytes)

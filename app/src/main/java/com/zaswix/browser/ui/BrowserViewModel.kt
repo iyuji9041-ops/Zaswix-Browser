@@ -1469,7 +1469,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun downloadDetectedMedia(media: DetectedMedia, variant: HlsVariant? = null) {
+    fun refreshDetectedMediaMetadata() {
+        val tabId = tabManager.state.value.activeTabId ?: return
+        mediaDetectionRepository.enrichYtDlpForTab(tabId, appContext, forceRetry = true)
+    }
+
+    fun downloadDetectedMedia(
+        media: DetectedMedia,
+        variant: HlsVariant? = null,
+        ytDlpOptions: com.zaswix.browser.engine.YtDlpDownloadOptions = com.zaswix.browser.engine.YtDlpDownloadOptions(),
+    ) {
         if (!media.isDownloadable) return
         val targetUrl = variant?.url ?: media.url
         dismissModal()
@@ -1484,6 +1493,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     repository = repository,
                     cookie = cookie,
                     selectedVariant = variant,
+                    ytDlpOptions = ytDlpOptions,
                     onPrivateProgress = { record ->
                         upsertPrivateDownload(record)
                     },

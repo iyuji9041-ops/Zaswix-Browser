@@ -61,6 +61,15 @@ data class DownloadRecord(
     val audioFormat: String = "",
     // Optional explicit 0..100 progress reported when totalBytes is unknown (e.g. yt-dlp).
     val progressPercent: Int = -1,
+    // Live transfer telemetry & yt-dlp post-processing options (YTDLnis-inspired).
+    val speedLabel: String = "",
+    val etaSeconds: Long = -1L,
+    val downloadStage: String = "",
+    val includeSubtitles: Boolean = false,
+    val subtitleLanguages: String = "",
+    val embedThumbnail: Boolean = true,
+    val downloadSections: String = "",
+    val forceKeyframesAtCuts: Boolean = false,
 )
 
 /**
@@ -360,6 +369,14 @@ class BrowserRepository internal constructor(
                         formatSelector = obj.optString("formatSelector"),
                         audioFormat = obj.optString("audioFormat"),
                         progressPercent = obj.optInt("progressPercent", -1),
+                        speedLabel = obj.optString("speedLabel"),
+                        etaSeconds = obj.optLong("etaSeconds", -1L),
+                        downloadStage = obj.optString("downloadStage"),
+                        includeSubtitles = obj.optBoolean("includeSubtitles", false),
+                        subtitleLanguages = obj.optString("subtitleLanguages"),
+                        embedThumbnail = obj.optBoolean("embedThumbnail", true),
+                        downloadSections = obj.optString("downloadSections"),
+                        forceKeyframesAtCuts = obj.optBoolean("forceKeyframesAtCuts", false),
                     ),
                 )
             }
@@ -392,7 +409,12 @@ class BrowserRepository internal constructor(
                     .put("streamType", item.streamType)
                     .put("formatSelector", item.formatSelector)
                     .put("audioFormat", item.audioFormat)
-                    .put("progressPercent", item.progressPercent),
+                    .put("progressPercent", item.progressPercent)
+                    .put("includeSubtitles", item.includeSubtitles)
+                    .put("subtitleLanguages", item.subtitleLanguages)
+                    .put("embedThumbnail", item.embedThumbnail)
+                    .put("downloadSections", item.downloadSections)
+                    .put("forceKeyframesAtCuts", item.forceKeyframesAtCuts),
             )
         }
         writeJsonArray(downloadsFile, array)
