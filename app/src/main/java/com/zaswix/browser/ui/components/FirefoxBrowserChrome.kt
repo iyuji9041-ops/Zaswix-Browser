@@ -242,16 +242,18 @@ fun FirefoxToolbarBar(
                         text = context.getString(R.string.tools_desktop_site),
                         isChecked = activeTab?.isDesktopMode == true,
                         end = CompoundMenuCandidate.ButtonType.SWITCH,
-                        onClick = { onToggleDesktopMode() },
-                    ),
+                    ) { _ ->
+                        onToggleDesktopMode()
+                    },
                 )
                 add(
                     CompoundMenuCandidate(
                         text = context.getString(R.string.tools_reading_mode),
                         isChecked = activeTab?.isReadingMode == true,
                         end = CompoundMenuCandidate.ButtonType.SWITCH,
-                        onClick = { onToggleReadingMode() },
-                    ),
+                    ) { _ ->
+                        onToggleReadingMode()
+                    },
                 )
                 add(TextMenuCandidate(text = context.getString(R.string.tools_save_as_pdf), onClick = onSaveAsPdf))
                 add(TextMenuCandidate(text = context.getString(R.string.tools_share_url), onClick = onShareUrl))
@@ -261,16 +263,18 @@ fun FirefoxToolbarBar(
                     text = context.getString(R.string.tools_dark_reader),
                     isChecked = isDarkReaderEnabled,
                     end = CompoundMenuCandidate.ButtonType.SWITCH,
-                    onClick = { onToggleDarkReader() },
-                ),
+                ) { _ ->
+                    onToggleDarkReader()
+                },
             )
             add(
                 CompoundMenuCandidate(
                     text = context.getString(R.string.tools_firefox_ui_title),
                     isChecked = true,
                     end = CompoundMenuCandidate.ButtonType.SWITCH,
-                    onClick = { checked -> onToggleFirefoxUi(checked) },
-                ),
+                ) { checked ->
+                    onToggleFirefoxUi(checked)
+                },
             )
             add(TextMenuCandidate(text = context.getString(R.string.tools_settings), onClick = onOpenSettings))
         }
@@ -322,7 +326,6 @@ fun FirefoxToolbarBar(
                                 imageVector = when (item.kind) {
                                     SuggestionKind.WEB_SEARCH -> Icons.Rounded.Search
                                     SuggestionKind.HISTORY -> Icons.Rounded.History
-                                    SuggestionKind.OPEN_TAB -> Icons.Rounded.Public
                                     SuggestionKind.BOOKMARK -> Icons.Rounded.NorthWest
                                 },
                                 contentDescription = null,
@@ -337,9 +340,10 @@ fun FirefoxToolbarBar(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                if (item.subtitle.isNotBlank()) {
+                                val subtitle = item.subtitle
+                                if (!subtitle.isNullOrBlank()) {
                                     Text(
-                                        text = item.subtitle,
+                                        text = subtitle,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Color(0xFFB3B2BF),
                                         maxLines = 1,
@@ -1196,7 +1200,7 @@ private fun FirefoxDownloadItemCard(
                             Icon(Icons.Rounded.Refresh, stringResource(R.string.cd_retry_download), tint = FirefoxAccentOrange)
                         }
                         IconButton(onClick = onRemove) {
-                            Icon(Icons.Rounded.DeleteOutline, stringResource(R.string.cd_remove_download), tint = Color(0xFFB3B2BF))
+                            Icon(Icons.Rounded.DeleteOutline, stringResource(R.string.cd_delete_download), tint = Color(0xFFB3B2BF))
                         }
                     }
                     DownloadState.Status.COMPLETED -> {
@@ -1209,7 +1213,7 @@ private fun FirefoxDownloadItemCard(
                             }
                         }
                         IconButton(onClick = onRemove) {
-                            Icon(Icons.Rounded.DeleteOutline, stringResource(R.string.cd_remove_download), tint = Color(0xFFB3B2BF))
+                            Icon(Icons.Rounded.DeleteOutline, stringResource(R.string.cd_delete_download), tint = Color(0xFFB3B2BF))
                         }
                     }
                 }
