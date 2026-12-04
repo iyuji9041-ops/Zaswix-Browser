@@ -1,0 +1,146 @@
+name: Alpha / Beta Release APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Accept Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Ensure debug keystore exists for unit tests
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -noprompt \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Prepare release signing keystore
+        id: keystore
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_ALIAS: ${{ secrets.RELEASE_KEYSTORE_ALIAS }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$RELEASE_KEYSTORE_BASE64" ] || [ -z "$RELEASE_STORE_PASSWORD" ] || [ -z "$RELEASE_KEY_PASSWORD" ]; then
+            echo "Missing release signing secrets (RELEASE_KEYSTORE_BASE64 / RELEASE_STORE_PASSWORD / RELEASE_KEY_PASSWORD)" >&2
+            exit 1
+          fi
+          SRC_JKS="${{ runner.temp }}/release-orig.jks"
+          UPLOAD_JKS="${{ runner.temp }}/release-upload.jks"
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$SRC_JKS"
+          cp "$SRC_JKS" "$UPLOAD_JKS"
+          SRC_ALIAS="${RELEASE_KEYSTORE_ALIAS:-upload}"
+          # Map custom keystore alias (e.g. "zaswix") to "upload" on the ephemeral runner copy so
+          # app/build.gradle.kts signingConfigs.release stays untouched.
+          if [ "$SRC_ALIAS" != "upload" ]; then
+            keytool -changealias \
+              -keystore "$UPLOAD_JKS" \
+              -storepass "$RELEASE_STORE_PASSWORD" \
+              -alias "$SRC_ALIAS" \
+              -destalias "upload" \
+              -keypass "$RELEASE_KEY_PASSWORD"
+          fi
+          rm -f "$SRC_JKS"
+          echo "keystore_path=$UPLOAD_JKS" >> "$GITHUB_OUTPUT"
+
+      - name: Run unit tests and assemble signed Release APK
+        env:
+          KEYSTORE_PATH: ${{ steps.keystore.outputs.keystore_path }}
+          STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: gradle testDebugUnitTest assembleRelease --no-daemon --stacktrace
+
+      - name: Verify signed Release APK
+        id: verify
+        run: |
+          SRC_APK="app/build/outputs/apk/release/app-release.apk"
+          BUILD_TOOLS_DIR="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          "$BUILD_TOOLS_DIR/zipalign" -c 4 "$SRC_APK"
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$SRC_APK"
+          "$BUILD_TOOLS_DIR/aapt2" dump badging "$SRC_APK" | head -n 5
+          SHA256="$(sha256sum "$SRC_APK" | awk '{print $1}')"
+          echo "apk_sha256=$SHA256" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare versioned Release APK filename
+        id: pkg
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          SRC_APK="app/build/outputs/apk/release/app-release.apk"
+          OUT_APK="zaswix-browser-${TAG}-release.apk"
+          cp "$SRC_APK" "$OUT_APK"
+          echo "apk_path=$OUT_APK" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-apk-${{ github.ref_name }}
+          path: ${{ steps.pkg.outputs.apk_path }}
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          APK="${{ steps.pkg.outputs.apk_path }}"
+          SHA256="${{ steps.verify.outputs.apk_sha256 }}"
+          PRERELEASE_FLAG=""
+          # Mark release as Latest so GitHub displays it directly in the repository Releases sidebar.
+          LATEST_FLAG="--latest"
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" --repo "${{ github.repository }}" --clobber
+          else
+            NOTES_FILE="$(mktemp)"
+            {
+              echo "### Zaswix Browser Alpha Pre-Release (${TAG})"
+              echo ""
+              echo 'Key-signed **Release APK** (`assembleRelease`) built cleanly by GitHub Actions after running `testDebugUnitTest`, `zipalign -c 4`, and `apksigner verify`.'
+              echo ""
+              echo "- **APK File**: \`${APK}\`"
+              echo "- **SHA-256**: \`${SHA256}\`"
+              echo ""
+              echo "#### What's Included in This Alpha"
+              echo '- **YouTube & Media Downloader (`yt-dlp` + FFmpeg)**: Built-in `zaswix-media` detector + `youtubedl-android` (`0.18.1`) supporting YouTube and streaming sites (resolution/M4A/MP3 selector, in-app extractor updater), draggable floating download button, `DetectedMediaSheet`, parallel HLS segment downloader (`AES-128` decrypt, `MediaMuxer` `.mp4` remux with `.ts` fallback) saved to `Downloads/Zaswix`, and ephemeral private-tab downloads.'
+              echo '- **Media Controls**: `Settings > Media` autoplay (`Allow all` / `Block audible` / `Block all`) and background playback toggle, plus recents cleanup.'
+              echo '- **Crash Reporting & Recovery**: Sanitized local crash logs (`filesDir/crash_logs`, max 5, zero URLs/credentials) with launch share/dismiss dialog, plus blank-tab crash recovery fix.'
+              echo '- **Startup & Memory**: Deferred `GeckoRuntime`, vault, and history loading past first frame, plus LRU background memory trimming.'
+              echo '- **Encrypted Backup (`Settings > Backup`)**: Passphrase-encrypted `.zsbk` export/import (`PBKDF2WithHmacSHA256` + `AES/GCM/NoPadding`).'
+              echo '- **Browser Basics**: Save as PDF, global & per-site text size (`75%–200%`), and inline Reader Mode toggle on readable pages.'
+              echo ""
+              echo '> **Note**: Signed with the Zaswix release keystore (`CN=Zaswix`, `assembleRelease`). If upgrading from a previous `debugConfig`-signed Alpha APK, uninstall the older debug build first before installing this release build.'
+            } > "$NOTES_FILE"
+            gh release create "$TAG" "$APK" \
+              --repo "${{ github.repository }}" \
+              $PRERELEASE_FLAG \
+              $LATEST_FLAG \
+              --title "Zaswix Browser ${TAG}" \
+              --notes-file "$NOTES_FILE"
+          fi
