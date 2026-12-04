@@ -15,8 +15,8 @@ android {
     applicationId = "com.zaswix.browser"
     minSdk = 26
     targetSdk = 37
-    versionCode = 8
-    versionName = "1.0.0-alpha.9"
+    versionCode = 9
+    versionName = "1.0.0-alpha.10"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
