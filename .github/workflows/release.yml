@@ -120,22 +120,21 @@ jobs:
           else
             NOTES_FILE="$(mktemp)"
             {
-              echo "### Zaswix Browser Alpha Pre-Release (${TAG})"
+              echo "### Zaswix Browser Alpha Release (${TAG})"
               echo ""
               echo 'Key-signed **Release APK** (`assembleRelease`) built cleanly by GitHub Actions after running `testDebugUnitTest`, `zipalign -c 4`, and `apksigner verify`.'
               echo ""
               echo "- **APK File**: \`${APK}\`"
               echo "- **SHA-256**: \`${SHA256}\`"
               echo ""
-              echo "#### What's Included in This Alpha"
-              echo '- **YouTube & Media Downloader (`yt-dlp` + FFmpeg)**: Built-in `zaswix-media` detector + `youtubedl-android` (`0.18.1`) supporting YouTube and streaming sites (resolution/M4A/MP3 selector, in-app extractor updater), draggable floating download button, `DetectedMediaSheet`, parallel HLS segment downloader (`AES-128` decrypt, `MediaMuxer` `.mp4` remux with `.ts` fallback) saved to `Downloads/Zaswix`, and ephemeral private-tab downloads.'
-              echo '- **Media Controls**: `Settings > Media` autoplay (`Allow all` / `Block audible` / `Block all`) and background playback toggle, plus recents cleanup.'
-              echo '- **Crash Reporting & Recovery**: Sanitized local crash logs (`filesDir/crash_logs`, max 5, zero URLs/credentials) with launch share/dismiss dialog, plus blank-tab crash recovery fix.'
-              echo '- **Startup & Memory**: Deferred `GeckoRuntime`, vault, and history loading past first frame, plus LRU background memory trimming.'
-              echo '- **Encrypted Backup (`Settings > Backup`)**: Passphrase-encrypted `.zsbk` export/import (`PBKDF2WithHmacSHA256` + `AES/GCM/NoPadding`).'
-              echo '- **Browser Basics**: Save as PDF, global & per-site text size (`75%–200%`), and inline Reader Mode toggle on readable pages.'
+              echo "#### What's Included"
+              echo '- **Mozilla Android Components (`161.0.1`) & GeckoView Engine**: Powered by Mozilla `browser-engine-gecko`, `browser-state`, `browser-toolbar`, `browser-menu2`, `feature-tabs`, `feature-downloads`, `feature-addons`, and `ui-tabcounter` sharing a single `GeckoRuntime`.'
+              echo '- **Firefox UI Mode (ON/OFF Toggle)**: Switch seamlessly between Zaswix floating UI and Firefox UI (`BrowserToolbar`, `BrowserMenuController`, `TabCounterToolbarButton`, `FirefoxStartPage`, `FirefoxTabsTraySheet`) in `Settings` or `Tools` without losing open tabs or active downloads.'
+              echo '- **YouTube & Media Downloader (`yt-dlp` + FFmpeg) + Unified Firefox Download Manager**: Preserved floating media download button, `DetectedMediaSheet`, HLS segment downloader, and `youtubedl-android` (`0.18.1`) with all downloads synced live into `BrowserStore.state.downloads` (`FirefoxDownloadsSheet`).'
+              echo '- **Modern Android Stack**: Built with JDK 21, Gradle 9.3.1, AGP 9.1.1, Kotlin 2.4.21, Jetpack Compose BOM `2026.12.00`, `compileSdk 37`, and `targetSdk 37` (`minSdk 26`, `arm64-v8a`).'
+              echo '- **Zaswix Splash, Media Controls, Backup & Extensions**: Preserved `LaunchSplashOverlay`, autoplay/background playback controls, `.zsbk` encrypted backup/restore, PDF export, Reader Mode, and WebExtensions support.'
               echo ""
-              echo '> **Note**: Signed with the Zaswix release keystore (`CN=Zaswix`, `assembleRelease`). If upgrading from a previous `debugConfig`-signed Alpha APK, uninstall the older debug build first before installing this release build.'
+              echo '> **Note**: Signed with the Zaswix Browser release keystore (`CN=Zaswix`, `assembleRelease`). If upgrading from a previous debug build or a build signed with a different keystore, uninstall the older app first before installing this APK.'
             } > "$NOTES_FILE"
             gh release create "$TAG" "$APK" \
               --repo "${{ github.repository }}" \
