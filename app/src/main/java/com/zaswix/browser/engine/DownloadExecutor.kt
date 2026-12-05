@@ -381,6 +381,7 @@ object DownloadExecutor {
                             embedThumbnail = ytDlpOptions.embedThumbnail,
                             downloadSections = cleanSection,
                             forceKeyframesAtCuts = ytDlpOptions.forceKeyframesAtCuts,
+                            audioTrackSelectors = ytDlpOptions.audioTrackSelectors,
                         )
                         onPrivateProgress(record)
                         try {
@@ -474,6 +475,7 @@ object DownloadExecutor {
                     embedThumbnail = ytDlpOptions.embedThumbnail,
                     downloadSections = cleanSection,
                     forceKeyframesAtCuts = ytDlpOptions.forceKeyframesAtCuts,
+                    audioTrackSelectors = ytDlpOptions.audioTrackSelectors,
                 )
                 repository.upsertDownload(record, persistImmediately = true)
                 DownloadForegroundService.startOrResume(

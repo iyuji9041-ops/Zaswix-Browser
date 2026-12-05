@@ -361,6 +361,7 @@ class DownloadForegroundService : Service() {
                         embedThumbnail = currentRecord.embedThumbnail,
                         downloadSections = currentRecord.downloadSections,
                         forceKeyframesAtCuts = currentRecord.forceKeyframesAtCuts,
+                        audioTrackSelectors = currentRecord.audioTrackSelectors,
                     )
                     val ytdlpResult = YtDlpMediaEngine.downloadWithYtDlp(
                         context = applicationContext,

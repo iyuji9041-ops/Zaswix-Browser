@@ -6,6 +6,7 @@ import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import com.yausername.youtubedl_android.mapper.VideoFormat
+import com.zaswix.browser.data.AudioTrackOption
 import com.zaswix.browser.data.HlsVariant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +29,7 @@ data class YtDlpExtractedMetadata(
     val durationSeconds: Double,
     val variants: List<HlsVariant>,
     val availableSubtitles: List<String> = emptyList(),
+    val availableAudioTracks: List<AudioTrackOption> = emptyList(),
 )
 
 data class YtDlpDownloadOptions(
@@ -36,6 +38,7 @@ data class YtDlpDownloadOptions(
     val embedThumbnail: Boolean = true,
     val downloadSections: String = "",
     val forceKeyframesAtCuts: Boolean = false,
+    val audioTrackSelectors: List<String> = emptyList(),
 )
 
 data class YtDlpProgressUpdate(
@@ -432,7 +435,16 @@ object YtDlpMediaEngine {
                     val exact = fmt.optLong("filesize", -1L).takeIf { it > 0L }
                     val approx = fmt.optLong("filesize_approx", -1L).takeIf { it > 0L }
                     val tbr = fmt.optDouble("tbr", 0.0).let { if (it.isNaN() || it <= 0.0) 0.0 else it }
+                    val abr = fmt.optDouble("abr", 0.0).let { if (it.isNaN() || it <= 0.0) 0.0 else it }
                     val height = fmt.optInt("height", 0).coerceAtLeast(0)
+                    val formatId = fmt.optString("format_id", "")
+                        .takeIf { !it.equals("null", ignoreCase = true) }.orEmpty().trim()
+                    val ext = fmt.optString("ext", "")
+                        .takeIf { !it.equals("null", ignoreCase = true) }.orEmpty().trim()
+                    val lang = fmt.optString("language", "")
+                        .takeIf { !it.equals("null", ignoreCase = true) }.orEmpty().trim()
+                    val langPref = fmt.optInt("language_preference", 0)
+                    val cleanNote = note.takeIf { !it.equals("null", ignoreCase = true) }.orEmpty().trim()
                     add(
                         YtDlpFormatSummary(
                             vcodec = fmt.optString("vcodec", "").takeIf { !it.equals("null", ignoreCase = true) }.orEmpty(),
@@ -440,6 +452,12 @@ object YtDlpMediaEngine {
                             height = height,
                             sizeBytes = exact ?: approx ?: 0L,
                             tbrKbps = tbr,
+                            formatId = formatId,
+                            ext = ext,
+                            language = lang,
+                            languagePreference = langPref,
+                            formatNote = cleanNote,
+                            abrKbps = abr,
                         ),
                     )
                 }
@@ -471,6 +489,7 @@ object YtDlpMediaEngine {
         ).take(24)
 
         val variants = buildVariantsFromFormatSummaries(pageUrl, formatSummaries, duration)
+        val audioTracks = extractAudioTrackOptions(formatSummaries, duration)
         if (title.isEmpty() && poster.isEmpty() && formatSummaries.isEmpty()) {
             return null
         }
@@ -481,6 +500,7 @@ object YtDlpMediaEngine {
             durationSeconds = duration,
             variants = variants,
             availableSubtitles = sortedSubtitles,
+            availableAudioTracks = audioTracks,
         )
     }
 
@@ -524,6 +544,26 @@ object YtDlpMediaEngine {
             throw ce
         } catch (err: Throwable) {
             val cleanAudioExt = audioFormat.trim().lowercase(Locale.US)
+            val hasMultiAudio = cleanAudioExt.isEmpty() && downloadOptions.audioTrackSelectors.size > 1
+            if (hasMultiAudio && looksLikeMuxerContainerError(err.message)) {
+                workDir.listFiles()?.forEach { runCatching { it.deleteRecursively() } }
+                return@withContext executeYtDlpDownload(
+                    context = context,
+                    cleanUrl = cleanUrl,
+                    formatSelector = formatSelector,
+                    audioFormat = audioFormat,
+                    forceMergeMp4 = true,
+                    mergeOutputFormat = "mkv",
+                    workDir = workDir,
+                    userAgent = userAgent,
+                    cookie = cookie,
+                    referer = referer,
+                    isPrivate = isPrivate,
+                    processId = processId,
+                    downloadOptions = downloadOptions,
+                    onProgress = onProgress,
+                )
+            }
             if (looksLikeRequestedFormatUnavailable(err.message) &&
                 cleanAudioExt.isEmpty() &&
                 formatSelector.trim() != "best"
@@ -578,6 +618,7 @@ object YtDlpMediaEngine {
         formatSelector: String,
         audioFormat: String,
         forceMergeMp4: Boolean,
+        mergeOutputFormat: String = "mp4",
         workDir: File,
         userAgent: String,
         cookie: String?,
@@ -633,13 +674,26 @@ object YtDlpMediaEngine {
                 addOption("--convert-thumbnails", "jpg")
             }
             if (cleanAudioExt.isNotEmpty()) {
-                addOption("-f", "bestaudio/best")
+                val resolved = resolveEffectiveFormatSelector(
+                    requestedFormatSelector = formatSelector,
+                    audioFormat = cleanAudioExt,
+                    selectedAudioSelectors = downloadOptions.audioTrackSelectors,
+                )
+                addOption("-f", resolved.formatSelector)
                 addOption("-x")
                 addOption("--audio-format", cleanAudioExt)
             } else {
-                addOption("-f", formatSelector.ifBlank { DEFAULT_VIDEO_SELECTOR })
+                val resolved = resolveEffectiveFormatSelector(
+                    requestedFormatSelector = formatSelector,
+                    audioFormat = "",
+                    selectedAudioSelectors = downloadOptions.audioTrackSelectors,
+                )
+                addOption("-f", resolved.formatSelector)
+                if (resolved.useAudioMultistreams) {
+                    addOption("--audio-multistreams")
+                }
                 if (forceMergeMp4) {
-                    addOption("--merge-output-format", "mp4")
+                    addOption("--merge-output-format", mergeOutputFormat.ifBlank { "mp4" })
                 }
                 if (downloadOptions.includeSubtitles) {
                     addOption("--write-subs")
@@ -835,7 +889,148 @@ object YtDlpMediaEngine {
         val height: Int,
         val sizeBytes: Long,
         val tbrKbps: Double = 0.0,
+        val formatId: String = "",
+        val ext: String = "",
+        val language: String = "",
+        val languagePreference: Int = 0,
+        val formatNote: String = "",
+        val abrKbps: Double = 0.0,
     )
+
+    internal data class ResolvedFormatSelection(
+        val formatSelector: String,
+        val useAudioMultistreams: Boolean,
+    )
+
+    internal fun looksLikeMuxerContainerError(message: String?): Boolean {
+        val lower = message?.lowercase(Locale.US).orEmpty()
+        return lower.contains("could not find tag for codec") ||
+            lower.contains("codec not currently supported in container") ||
+            lower.contains("conversion failed") ||
+            lower.contains("ffmpeg")
+    }
+
+    internal fun resolveEffectiveFormatSelector(
+        requestedFormatSelector: String,
+        audioFormat: String,
+        selectedAudioSelectors: List<String>,
+    ): ResolvedFormatSelection {
+        val cleanAudioSelectors = selectedAudioSelectors.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val cleanAudioExt = audioFormat.trim().lowercase(Locale.US)
+        if (cleanAudioExt.isNotEmpty()) {
+            val audioSel = if (cleanAudioSelectors.isNotEmpty()) {
+                "(${cleanAudioSelectors.first()})/bestaudio/best"
+            } else {
+                "bestaudio/best"
+            }
+            return ResolvedFormatSelection(formatSelector = audioSel, useAudioMultistreams = false)
+        }
+        val baseSelector = requestedFormatSelector.trim().ifBlank { DEFAULT_VIDEO_SELECTOR }
+        if (cleanAudioSelectors.isEmpty()) {
+            return ResolvedFormatSelection(formatSelector = baseSelector, useAudioMultistreams = false)
+        }
+        val heightFilter = Regex("height<=(\\d+)")
+            .find(baseSelector)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.let { "[height<=$it]" }
+            .orEmpty()
+        val videoBranch = "(bestvideo$heightFilter[ext=mp4]/bestvideo$heightFilter)"
+        val audioChain = cleanAudioSelectors.joinToString("+") { "($it)" }
+        val isMulti = cleanAudioSelectors.size > 1
+        val finalSelector = if (isMulti) {
+            "$videoBranch+$audioChain"
+        } else {
+            "$videoBranch+$audioChain/bestvideo$heightFilter+bestaudio/best$heightFilter/best"
+        }
+        return ResolvedFormatSelection(formatSelector = finalSelector, useAudioMultistreams = isMulti)
+    }
+
+    internal fun extractAudioTrackOptions(
+        formats: List<YtDlpFormatSummary>,
+        durationSeconds: Double = -1.0,
+    ): List<AudioTrackOption> {
+        val audioByLang = linkedMapOf<String, MutableList<YtDlpFormatSummary>>()
+        for (fmt in formats) {
+            val isAudioOnly = fmt.vcodec.equals("none", ignoreCase = true) &&
+                !fmt.acodec.equals("none", ignoreCase = true) &&
+                fmt.acodec.isNotBlank()
+            val lang = fmt.language.trim()
+            if (!isAudioOnly || lang.isEmpty() || lang.equals("und", ignoreCase = true)) continue
+            audioByLang.getOrPut(lang.lowercase(Locale.US)) { mutableListOf() }.add(fmt)
+        }
+        if (audioByLang.size < 2) return emptyList()
+
+        val tracks = audioByLang.mapNotNull { (_, group) ->
+            val chosen = group.maxByOrNull { fmt ->
+                val isDrc = fmt.formatId.endsWith("-drc", ignoreCase = true) ||
+                    fmt.formatNote.contains("(DRC)", ignoreCase = true)
+                val isM4a = fmt.ext.equals("m4a", ignoreCase = true) ||
+                    fmt.acodec.startsWith("mp4a", ignoreCase = true)
+                val kbps = fmt.abrKbps.takeIf { it > 0.0 } ?: fmt.tbrKbps
+                (if (isDrc) 0.0 else 10_000.0) + (if (isM4a) 1_000.0 else 0.0) + kbps
+            } ?: return@mapNotNull null
+
+            val resolvedSize = when {
+                chosen.sizeBytes > 0L -> chosen.sizeBytes
+                (chosen.abrKbps > 0.0 || chosen.tbrKbps > 0.0) && durationSeconds > 0.0 -> {
+                    val kbps = chosen.abrKbps.takeIf { it > 0.0 } ?: chosen.tbrKbps
+                    ((kbps * 1000.0 / 8.0) * durationSeconds).roundToLong().coerceAtLeast(0L)
+                }
+                else -> -1L
+            }
+            val isOriginal = group.any {
+                it.languagePreference > 0 || it.formatNote.contains("original", ignoreCase = true)
+            }
+            val langCode = chosen.language.trim()
+            val label = formatAudioTrackLabel(langCode, chosen.formatNote, isOriginal)
+            AudioTrackOption(
+                formatId = chosen.formatId,
+                languageCode = langCode,
+                label = label,
+                ext = chosen.ext,
+                isDefault = isOriginal,
+                sizeBytes = resolvedSize.takeIf { it > 0L } ?: -1L,
+            )
+        }
+
+        val priorityLangs = listOf("en", "hi", "es", "fr", "de", "ja", "ko", "pt", "ar", "ru", "ta", "te")
+        return tracks.sortedWith(
+            compareByDescending<AudioTrackOption> { it.isDefault }
+                .thenBy { track ->
+                    val base = track.languageCode.substringBefore('-').lowercase(Locale.US)
+                    val idx = priorityLangs.indexOfFirst {
+                        track.languageCode.equals(it, ignoreCase = true) || base == it
+                    }
+                    if (idx >= 0) idx else Int.MAX_VALUE
+                }
+                .thenBy { it.label.lowercase(Locale.US) },
+        )
+    }
+
+    private fun formatAudioTrackLabel(
+        langCode: String,
+        formatNote: String,
+        isOriginal: Boolean,
+    ): String {
+        val localeName = runCatching {
+            Locale.forLanguageTag(langCode).getDisplayName(Locale.ENGLISH).trim()
+        }.getOrNull().orEmpty()
+        val noteBase = formatNote.substringBefore(',')
+            .replace(Regex("\\s*\\(DRC\\)", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\boriginal\\b", RegexOption.IGNORE_CASE), "")
+            .trim()
+        val baseName = when {
+            localeName.isNotEmpty() && !localeName.equals(langCode, ignoreCase = true) -> localeName
+            noteBase.isNotEmpty() -> noteBase
+            else -> langCode.uppercase(Locale.US)
+        }
+        return if (isOriginal && !baseName.contains("Original", ignoreCase = true)) {
+            "$baseName (Original)"
+        } else {
+            baseName
+        }
+    }
 
     internal fun parseProgressLine(
         progress: Float,

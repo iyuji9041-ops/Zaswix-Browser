@@ -499,4 +499,10 @@
     <string name="fenix_tabs_collections_empty">No tab groups yet. Long-press any tab or create a group below.</string>
     <string name="fenix_tabs_synced_title">Local Privacy Mode</string>
     <string name="fenix_tabs_synced_desc">Zaswix keeps all tabs, history, and encrypted logins strictly on your device with zero cloud sync accounts.</string>
+    <string name="settings_toolbar_at_top_title">Address bar at top</string>
+    <string name="settings_toolbar_at_top_desc">Place the navigation and address bar at the top of the screen</string>
+    <string name="detected_media_audio_tracks_title">Audio Tracks (%1$d selected)</string>
+    <string name="detected_media_audio_tracks_single">Audio Language</string>
+    <string name="detected_media_audio_tracks_all">All</string>
+    <string name="detected_media_audio_tracks_hint">Dubbed tracks available — pick multiple to merge into 1 video</string>
 </resources>

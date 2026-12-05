@@ -48,9 +48,7 @@ fun StartPage(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .statusBarsPadding()
-            .padding(horizontal = 20.dp)
-            .padding(bottom = 84.dp),
+            .padding(horizontal = 20.dp, vertical = 16.dp),
         contentAlignment = Alignment.Center,
     ) {
         Column(

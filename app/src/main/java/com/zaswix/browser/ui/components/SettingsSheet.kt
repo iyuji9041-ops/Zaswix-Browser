@@ -76,6 +76,7 @@ fun SettingsSheet(
     onChangeDohConfig: (DohMode, DohProvider, String) -> Unit = { _, _, _ -> },
     onChangeGlobalTextSizePercent: (Int) -> Unit = {},
     onToggleFirefoxUi: (Boolean) -> Unit = {},
+    onToggleToolbarAtTop: (Boolean) -> Unit = {},
     onToggleMediaDownloadButton: (Boolean) -> Unit = {},
     onToggleMediaAfterPlayback: (Boolean) -> Unit = {},
     onSelectAutoplayPolicy: (AutoplayPolicy) -> Unit = {},
@@ -488,6 +489,17 @@ fun SettingsSheet(
                             checked = preferences.firefoxUiEnabled,
                             onCheckedChange = onToggleFirefoxUi,
                             testTag = "settings_firefox_ui_switch",
+                        )
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            thickness = 0.5.dp,
+                        )
+                        PrivacySwitchRow(
+                            title = stringResource(R.string.settings_toolbar_at_top_title),
+                            subtitle = stringResource(R.string.settings_toolbar_at_top_desc),
+                            checked = preferences.toolbarAtTop,
+                            onCheckedChange = onToggleToolbarAtTop,
+                            testTag = "settings_toolbar_at_top_switch",
                         )
                         HorizontalDivider(
                             color = MaterialTheme.colorScheme.outlineVariant,

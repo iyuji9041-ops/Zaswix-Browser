@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -41,7 +43,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ClosedCaption
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Download
@@ -132,7 +136,7 @@ fun FloatingMediaDownloadButton(
         val heightPx = with(density) { maxHeight.toPx() }
         val buttonSizePx = with(density) { buttonSizeDp.toPx() }
         val edgeMarginPx = with(density) { edgeMarginDp.toPx() }
-        val bottomDockClearancePx = with(density) { 104.dp.toPx() }
+        val bottomDockClearancePx = with(density) { 16.dp.toPx() }
 
         val minX = edgeMarginPx
         val maxX = (widthPx - buttonSizePx - edgeMarginPx).coerceAtLeast(minX)
@@ -397,6 +401,7 @@ fun DetectedMediaSheet(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DetectedMediaRow(
     media: DetectedMedia,
@@ -409,6 +414,17 @@ private fun DetectedMediaRow(
         mutableStateOf(media.hlsVariants.firstOrNull())
     }
     var showQualityMenu by remember { mutableStateOf(false) }
+
+    // YTDLnis-inspired multi-audio dubbed tracks state (defaults to Original / first track).
+    var selectedAudioLangs by remember(media.id, media.availableAudioTracks) {
+        val defaultLang = media.availableAudioTracks.firstOrNull { it.isDefault }?.languageCode
+            ?: media.availableAudioTracks.firstOrNull()?.languageCode
+        mutableStateOf(if (defaultLang != null) setOf(defaultLang) else emptySet())
+    }
+    val hasMultiAudio = media.availableAudioTracks.size >= 2
+    val selectedAudioTracks = remember(media.availableAudioTracks, selectedAudioLangs) {
+        media.availableAudioTracks.filter { selectedAudioLangs.contains(it.languageCode) }
+    }
 
     // YTDLnis-inspired extraction options (CC subtitles, thumbnail embed, clip trim range).
     var includeSubtitles by remember(media.id) { mutableStateOf(false) }
@@ -435,9 +451,26 @@ private fun DetectedMediaRow(
     val isPartialTrim = trimEnabled && clipDurationSec >= 1f &&
         (trimStartSec > 0.5f || (durationFloat > 1f && trimEndSec < durationFloat - 0.5f) || durationFloat <= 1f)
 
-    val rawSelectedBytes = selectedVariant?.estimatedSizeBytes?.takeIf { it > 0L }
-        ?: media.contentLength.takeIf { it > 0L }
-        ?: -1L
+    val rawSelectedBytes = when {
+        hasMultiAudio && isAudioSelection -> {
+            selectedAudioTracks.firstOrNull()?.sizeBytes?.takeIf { it > 0L }
+                ?: selectedVariant?.estimatedSizeBytes?.takeIf { it > 0L }
+                ?: media.contentLength.takeIf { it > 0L }
+                ?: -1L
+        }
+        hasMultiAudio && !isAudioSelection -> {
+            val baseBytes = selectedVariant?.estimatedSizeBytes?.takeIf { it > 0L }
+                ?: media.contentLength.takeIf { it > 0L }
+                ?: -1L
+            val extraAudioBytes = selectedAudioTracks.drop(1).sumOf { it.sizeBytes.coerceAtLeast(0L) }
+            if (baseBytes > 0L) baseBytes + extraAudioBytes else -1L
+        }
+        else -> {
+            selectedVariant?.estimatedSizeBytes?.takeIf { it > 0L }
+                ?: media.contentLength.takeIf { it > 0L }
+                ?: -1L
+        }
+    }
     val effectiveSizeBytes = if (rawSelectedBytes > 0L && isPartialTrim && durationFloat > 1f) {
         ((rawSelectedBytes.toDouble() * (clipDurationSec / durationFloat).coerceIn(0.02f, 1f))).toLong()
     } else {
@@ -715,6 +748,138 @@ private fun DetectedMediaRow(
                         }
                     }
 
+                    AnimatedVisibility(visible = isYtDlp && hasMultiAudio) {
+                        val effectiveSelected = if (isAudioSelection) {
+                            selectedAudioTracks.take(1)
+                        } else {
+                            selectedAudioTracks
+                        }
+                        val allSelected = !isAudioSelection &&
+                            effectiveSelected.size == media.availableAudioTracks.size
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("detected_media_audio_tracks_card"),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.GraphicEq,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = if (isAudioSelection) {
+                                            stringResource(R.string.detected_media_audio_tracks_single)
+                                        } else {
+                                            stringResource(R.string.detected_media_audio_tracks_title, effectiveSelected.size)
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (!isAudioSelection) {
+                                        FilterChip(
+                                            selected = allSelected,
+                                            onClick = {
+                                                selectedAudioLangs = if (allSelected) {
+                                                    val def = media.availableAudioTracks.firstOrNull { it.isDefault }?.languageCode
+                                                        ?: media.availableAudioTracks.first().languageCode
+                                                    setOf(def)
+                                                } else {
+                                                    media.availableAudioTracks.mapTo(linkedSetOf()) { it.languageCode }
+                                                }
+                                            },
+                                            label = {
+                                                Text(
+                                                    text = stringResource(R.string.detected_media_audio_tracks_all),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                )
+                                            },
+                                            modifier = Modifier.testTag("detected_media_audio_all_chip"),
+                                        )
+                                    }
+                                }
+                                if (!isAudioSelection) {
+                                    Text(
+                                        text = stringResource(R.string.detected_media_audio_tracks_hint),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    media.availableAudioTracks.forEach { track ->
+                                        val isPicked = if (isAudioSelection) {
+                                            effectiveSelected.firstOrNull()?.languageCode == track.languageCode
+                                        } else {
+                                            selectedAudioLangs.contains(track.languageCode)
+                                        }
+                                        val sizeHint = if (track.sizeBytes > 0L) {
+                                            " • ${Formatter.formatShortFileSize(context, track.sizeBytes)}"
+                                        } else {
+                                            ""
+                                        }
+                                        FilterChip(
+                                            selected = isPicked,
+                                            onClick = {
+                                                selectedAudioLangs = if (isAudioSelection) {
+                                                    setOf(track.languageCode)
+                                                } else {
+                                                    val next = selectedAudioLangs.toMutableSet()
+                                                    if (next.contains(track.languageCode)) {
+                                                        if (next.size > 1) {
+                                                            next.remove(track.languageCode)
+                                                        }
+                                                    } else {
+                                                        next.add(track.languageCode)
+                                                    }
+                                                    next
+                                                }
+                                            },
+                                            leadingIcon = if (isPicked) {
+                                                {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Check,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(14.dp),
+                                                    )
+                                                }
+                                            } else {
+                                                null
+                                            },
+                                            label = {
+                                                Text(
+                                                    text = "${track.label}$sizeHint",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            },
+                                            modifier = Modifier.testTag("audio_track_chip_${track.languageCode}"),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     AnimatedVisibility(visible = trimEnabled) {
                         TrimVideoSectionCard(
                             posterUrl = media.poster,
@@ -760,6 +925,16 @@ private fun DetectedMediaRow(
                             } else {
                                 ""
                             }
+                            val audioTrackSelectors = if (hasMultiAudio) {
+                                val tracksToUse = if (isAudioSelection) {
+                                    selectedAudioTracks.take(1)
+                                } else {
+                                    selectedAudioTracks
+                                }
+                                tracksToUse.map { it.formatSelector }
+                            } else {
+                                emptyList()
+                            }
                             onDownload(
                                 selectedVariant,
                                 YtDlpDownloadOptions(
@@ -768,6 +943,7 @@ private fun DetectedMediaRow(
                                     embedThumbnail = embedThumbnail,
                                     downloadSections = sectionRange,
                                     forceKeyframesAtCuts = forceKeyframes,
+                                    audioTrackSelectors = audioTrackSelectors,
                                 ),
                             )
                         },

@@ -70,6 +70,7 @@ data class DownloadRecord(
     val embedThumbnail: Boolean = true,
     val downloadSections: String = "",
     val forceKeyframesAtCuts: Boolean = false,
+    val audioTrackSelectors: List<String> = emptyList(),
 )
 
 /**
@@ -377,6 +378,15 @@ class BrowserRepository internal constructor(
                         embedThumbnail = obj.optBoolean("embedThumbnail", true),
                         downloadSections = obj.optString("downloadSections"),
                         forceKeyframesAtCuts = obj.optBoolean("forceKeyframesAtCuts", false),
+                        audioTrackSelectors = buildList {
+                            val arr = obj.optJSONArray("audioTrackSelectors")
+                            if (arr != null) {
+                                for (idx in 0 until arr.length()) {
+                                    val sel = arr.optString(idx).trim()
+                                    if (sel.isNotEmpty()) add(sel)
+                                }
+                            }
+                        },
                     ),
                 )
             }
@@ -414,7 +424,8 @@ class BrowserRepository internal constructor(
                     .put("subtitleLanguages", item.subtitleLanguages)
                     .put("embedThumbnail", item.embedThumbnail)
                     .put("downloadSections", item.downloadSections)
-                    .put("forceKeyframesAtCuts", item.forceKeyframesAtCuts),
+                    .put("forceKeyframesAtCuts", item.forceKeyframesAtCuts)
+                    .put("audioTrackSelectors", JSONArray(item.audioTrackSelectors)),
             )
         }
         writeJsonArray(downloadsFile, array)

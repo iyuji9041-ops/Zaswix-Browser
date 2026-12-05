@@ -1524,9 +1524,15 @@ class TabManager(
 
             override fun onProgressChange(session: GeckoSession, progress: Int) {
                 updateTab(tabId) { tab ->
+                    val clamped = progress.coerceIn(0, 100)
+                    val stillLoading = when {
+                        clamped >= 100 -> false
+                        clamped in 1..99 -> true
+                        else -> tab.isLoading && !tab.isBlank
+                    }
                     tab.copy(
-                        progress = progress.coerceIn(0, 100),
-                        isLoading = progress in 1..99,
+                        progress = if (clamped == 0 && stillLoading) tab.progress.coerceAtLeast(10) else clamped,
+                        isLoading = stillLoading,
                     )
                 }
             }

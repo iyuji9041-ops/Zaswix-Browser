@@ -40,6 +40,29 @@ data class HlsVariant(
     val estimatedSizeBytes: Long = -1L,
 )
 
+data class AudioTrackOption(
+    val formatId: String,
+    val languageCode: String,
+    val label: String,
+    val ext: String = "",
+    val isDefault: Boolean = false,
+    val sizeBytes: Long = -1L,
+) {
+    val formatSelector: String
+        get() {
+            val cleanId = formatId.trim()
+            val cleanLang = languageCode.trim()
+            return when {
+                cleanId.isNotEmpty() && cleanLang.isNotEmpty() ->
+                    "$cleanId/bestaudio[language=$cleanLang][ext=m4a]/bestaudio[language=$cleanLang]"
+                cleanId.isNotEmpty() -> cleanId
+                cleanLang.isNotEmpty() ->
+                    "bestaudio[language=$cleanLang][ext=m4a]/bestaudio[language=$cleanLang]"
+                else -> "bestaudio"
+            }
+        }
+}
+
 data class DetectedMedia(
     val id: String = UUID.randomUUID().toString(),
     val tabId: String,
@@ -64,6 +87,7 @@ data class DetectedMedia(
     val isEnrichingFormats: Boolean = false,
     val enrichmentError: String = "",
     val availableSubtitles: List<String> = emptyList(),
+    val availableAudioTracks: List<AudioTrackOption> = emptyList(),
 ) {
     val isDownloadable: Boolean
         get() = !drm
@@ -270,6 +294,11 @@ class MediaDetectionRepository(
                                         meta.availableSubtitles
                                     } else {
                                         latest.availableSubtitles
+                                    },
+                                    availableAudioTracks = if (meta.availableAudioTracks.isNotEmpty()) {
+                                        meta.availableAudioTracks
+                                    } else {
+                                        latest.availableAudioTracks
                                     },
                                     isExtractorEnriched = true,
                                     isEnrichingFormats = false,

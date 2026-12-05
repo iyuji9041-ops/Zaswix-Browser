@@ -108,6 +108,9 @@ fun FirefoxToolbarBar(
     onOpenTabs: () -> Unit,
     onOpenFenixMenu: () -> Unit,
     modifier: Modifier = Modifier,
+    isTopToolbar: Boolean = true,
+    showInlineSuggestions: Boolean = true,
+    insertedSuggestion: Pair<Int, String>? = null,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -120,6 +123,7 @@ fun FirefoxToolbarBar(
     val activeUrl = activeTab?.url.orEmpty()
     val hasActivePage = activeTab != null && !activeTab.isBlank
     val isPrivate = activeTab?.isPrivate == true
+    val isLoading = activeTab != null && !activeTab.isBlank && activeTab.isLoading
 
     LaunchedEffect(editTriggerToken) {
         if (editTriggerToken > 0) {
@@ -133,70 +137,38 @@ fun FirefoxToolbarBar(
         }
     }
 
+    LaunchedEffect(insertedSuggestion?.first) {
+        val text = insertedSuggestion?.second ?: return@LaunchedEffect
+        toolbarRef.value?.edit?.updateUrl(text, shouldAutoComplete = false)
+        onQueryChanged(text)
+    }
+
+    val suggestionsBlock: @Composable () -> Unit = {
+        if (showInlineSuggestions && isEditingUrl && suggestions.isNotEmpty()) {
+            FirefoxOmniboxSuggestionsCard(
+                suggestions = suggestions,
+                onSelectSuggestion = { item ->
+                    toolbarRef.value?.displayMode()
+                    onSelectSuggestion(item)
+                },
+            )
+        }
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(if (isPrivate) Color(0xFF251A36) else FenixBgDark)
-            .navigationBarsPadding(),
+            .background(if (isPrivate) Color(0xFF251A36) else FenixBgDark),
     ) {
-        if (isEditingUrl && suggestions.isNotEmpty()) {
-            Surface(
-                color = FenixSurfaceDark,
-                border = BorderStroke(0.5.dp, FenixBorderDark),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 260.dp)
-                    .testTag("firefox_omnibox_suggestions"),
-            ) {
-                LazyColumn(modifier = Modifier.fillMaxWidth()) {
-                    items(suggestions, key = { "${it.kind}_${it.actionValue}_${it.title}" }) { item ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    toolbarRef.value?.displayMode()
-                                    onSelectSuggestion(item)
-                                }
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Icon(
-                                imageVector = when (item.kind) {
-                                    SuggestionKind.WEB_SEARCH -> Icons.Rounded.Search
-                                    SuggestionKind.HISTORY -> Icons.Rounded.History
-                                    SuggestionKind.BOOKMARK -> Icons.Rounded.NorthWest
-                                },
-                                contentDescription = null,
-                                tint = FenixAccentOrange,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = item.title,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = FenixTextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                val subtitle = item.subtitle
-                                if (!subtitle.isNullOrBlank()) {
-                                    Text(
-                                        text = subtitle,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = FenixTextSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        if (!isTopToolbar) {
+            suggestionsBlock()
+            BrowserPageProgressBar(
+                isLoading = isLoading,
+                progress = activeTab?.progress ?: 0,
+                isFirefoxUi = true,
+            )
+            HorizontalDivider(color = Color(0xFF34333F), thickness = 0.5.dp)
         }
-
-        HorizontalDivider(color = Color(0xFF34333F), thickness = 0.5.dp)
 
         AndroidView(
             factory = {
@@ -299,13 +271,82 @@ fun FirefoxToolbarBar(
                     Toolbar.SiteInfo.INSECURE
                 }
                 toolbar.siteTrackingProtection = Toolbar.SiteTrackingProtection.ON_NO_TRACKERS_BLOCKED
-                toolbar.displayProgress(if (activeTab?.isLoading == true) activeTab.progress.coerceIn(1, 100) else 0)
+                toolbar.displayProgress(0)
             },
             modifier = Modifier
                 .fillMaxWidth()
                 .height(56.dp)
                 .testTag("firefox_browser_toolbar"),
         )
+
+        if (isTopToolbar) {
+            HorizontalDivider(color = Color(0xFF34333F), thickness = 0.5.dp)
+            BrowserPageProgressBar(
+                isLoading = isLoading,
+                progress = activeTab?.progress ?: 0,
+                isFirefoxUi = true,
+            )
+            suggestionsBlock()
+        }
+    }
+}
+
+@Composable
+internal fun FirefoxOmniboxSuggestionsCard(
+    suggestions: List<OmniboxSuggestion>,
+    onSelectSuggestion: (OmniboxSuggestion) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        color = FenixSurfaceDark,
+        border = BorderStroke(0.5.dp, FenixBorderDark),
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(max = 260.dp)
+            .testTag("firefox_omnibox_suggestions"),
+    ) {
+        LazyColumn(modifier = Modifier.fillMaxWidth()) {
+            items(suggestions, key = { "${it.kind}_${it.actionValue}_${it.title}" }) { item ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelectSuggestion(item) }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = when (item.kind) {
+                            SuggestionKind.WEB_SEARCH -> Icons.Rounded.Search
+                            SuggestionKind.HISTORY -> Icons.Rounded.History
+                            SuggestionKind.BOOKMARK -> Icons.Rounded.NorthWest
+                        },
+                        contentDescription = null,
+                        tint = FenixAccentOrange,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = item.title,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = FenixTextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val subtitle = item.subtitle
+                        if (!subtitle.isNullOrBlank()) {
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = FenixTextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -355,9 +396,7 @@ fun FirefoxStartPage(
                         listOf(FenixBgDark, Color(0xFF16151B))
                     },
                 ),
-            )
-            .statusBarsPadding()
-            .navigationBarsPadding(),
+            ),
     ) {
         // Decorative bottom-left fox illustration behind scrollable content
         if (!isPrivateTab) {

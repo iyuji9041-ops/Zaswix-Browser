@@ -1,11 +1,20 @@
 package com.zaswix.browser.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,8 +24,6 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -45,7 +52,6 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -59,6 +65,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -74,6 +84,94 @@ import com.zaswix.browser.engine.BrowserTab
 import com.zaswix.browser.engine.OmniboxSuggestion
 import com.zaswix.browser.engine.SuggestionKind
 import com.zaswix.browser.model.OmniboxInputParser
+
+/**
+ * High-contrast, unclipped edge-to-edge loading progress bar shared by both Zaswix UI and Firefox UI.
+ * Displays an animated shimmer sweep while connecting (low progress) and smooth determinate progress
+ * up to 100%, ensuring loading feedback is always clearly visible on dark toolbars.
+ */
+@Composable
+fun BrowserPageProgressBar(
+    isLoading: Boolean,
+    progress: Int,
+    isFirefoxUi: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val showBar = isLoading
+    val targetFraction = (progress.coerceIn(0, 100) / 100f).coerceIn(0.08f, 1f)
+    val animatedFraction by animateFloatAsState(
+        targetValue = if (showBar) targetFraction else 0f,
+        animationSpec = tween(durationMillis = 160),
+        label = "page_load_fraction",
+    )
+
+    val shimmerTransition = rememberInfiniteTransition(label = "page_load_shimmer")
+    val shimmerPhase by shimmerTransition.animateFloat(
+        initialValue = -0.35f,
+        targetValue = 1.35f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1050, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "page_load_shimmer_phase",
+    )
+
+    val trackColor = if (isFirefoxUi) Color(0xFF2E2D38) else Color(0xFF23232A)
+    val fillColors = if (isFirefoxUi) {
+        listOf(Color(0xFF9059FF), Color(0xFFFF984F))
+    } else {
+        listOf(Color(0xFF38BDF8), Color(0xFFE0F2FE))
+    }
+
+    AnimatedVisibility(
+        visible = showBar,
+        enter = fadeIn(animationSpec = tween(100)),
+        exit = fadeOut(animationSpec = tween(220)),
+    ) {
+        Canvas(
+            modifier = modifier
+                .fillMaxWidth()
+                .height(3.5.dp)
+                .testTag("page_load_progress"),
+        ) {
+            drawRect(color = trackColor)
+            val fillWidth = (size.width * animatedFraction).coerceIn(0f, size.width)
+            if (fillWidth > 0f) {
+                drawRect(
+                    brush = Brush.horizontalGradient(
+                        colors = fillColors,
+                        startX = 0f,
+                        endX = fillWidth.coerceAtLeast(1f),
+                    ),
+                    topLeft = Offset.Zero,
+                    size = Size(fillWidth, size.height),
+                )
+            }
+            if (progress <= 25) {
+                val pulseWidth = size.width * 0.28f
+                val pulseStart = size.width * shimmerPhase - pulseWidth / 2f
+                drawRect(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            Color.White.copy(alpha = 0.55f),
+                            Color.Transparent,
+                        ),
+                        startX = pulseStart,
+                        endX = pulseStart + pulseWidth,
+                    ),
+                    topLeft = Offset(pulseStart.coerceIn(0f, size.width), 0f),
+                    size = Size(
+                        width = pulseWidth.coerceAtMost(
+                            (size.width - pulseStart.coerceAtLeast(0f)).coerceAtLeast(0f),
+                        ),
+                        height = size.height,
+                    ),
+                )
+            }
+        }
+    }
+}
 
 @Composable
 fun FloatingBottomBar(
@@ -96,12 +194,16 @@ fun FloatingBottomBar(
     onOpenTabs: () -> Unit,
     onOpenTools: () -> Unit,
     modifier: Modifier = Modifier,
+    isTopToolbar: Boolean = true,
+    showInlineSuggestions: Boolean = true,
+    insertedSuggestion: Pair<Int, String>? = null,
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusRequester = remember { FocusRequester() }
     val currentUrl = activeTab?.url.orEmpty()
     val displayHost = remember(currentUrl) { OmniboxInputParser.extractDisplayHost(currentUrl) }
     val isPrivate = activeTab?.isPrivate == true
+    val isLoading = activeTab != null && !activeTab.isBlank && activeTab.isLoading
 
     var urlFieldValue by remember { mutableStateOf(TextFieldValue("")) }
 
@@ -123,42 +225,25 @@ fun FloatingBottomBar(
         }
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .imePadding()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        contentAlignment = Alignment.BottomCenter,
-    ) {
-        Column(
-            modifier = Modifier
-                .widthIn(max = 720.dp)
-                .fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            AnimatedVisibility(
-                visible = isEditingUrl && !isPrivate && suggestions.isNotEmpty(),
-                enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
-                exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom),
-            ) {
-                OmniboxSuggestionsCard(
-                    suggestions = suggestions,
-                    onSelectSuggestion = { suggestion ->
-                        onSelectSuggestion(suggestion)
-                    },
-                    onInsertSuggestion = { insertText ->
-                        urlFieldValue = TextFieldValue(
-                            text = insertText,
-                            selection = TextRange(insertText.length),
-                        )
-                        onQueryChanged(insertText)
-                    },
-                )
-            }
+    LaunchedEffect(insertedSuggestion?.first) {
+        val text = insertedSuggestion?.second ?: return@LaunchedEffect
+        urlFieldValue = TextFieldValue(
+            text = text,
+            selection = TextRange(text.length),
+        )
+        onQueryChanged(text)
+    }
 
+    val toolbarCard: @Composable () -> Unit = {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
             Surface(
                 modifier = Modifier
+                    .widthIn(max = 720.dp)
                     .fillMaxWidth()
                     .testTag("floating_bottom_bar"),
                 shape = MaterialTheme.shapes.extraLarge,
@@ -178,70 +263,113 @@ fun FloatingBottomBar(
                     },
                 ),
             ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    val isLoading = activeTab?.isLoading == true && (activeTab.progress in 1..99)
-                    AnimatedVisibility(
-                        visible = isLoading,
-                        enter = fadeIn(),
-                        exit = fadeOut(),
-                    ) {
-                        LinearProgressIndicator(
-                            progress = { ((activeTab?.progress ?: 0) / 100f).coerceIn(0f, 1f) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(2.dp)
-                                .testTag("page_load_progress"),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            trackColor = MaterialTheme.colorScheme.outlineVariant,
-                        )
-                    }
-
-                    if (isEditingUrl) {
-                        OmniboxEditingRow(
-                            value = urlFieldValue,
-                            isPrivate = isPrivate,
-                            onValueChange = { nextValue ->
-                                val textChanged = nextValue.text != urlFieldValue.text
-                                urlFieldValue = nextValue
-                                if (textChanged) {
-                                    onQueryChanged(nextValue.text)
-                                }
-                            },
-                            focusRequester = focusRequester,
-                            onSubmit = {
-                                val submitted = urlFieldValue.text.trim()
+                if (isEditingUrl) {
+                    OmniboxEditingRow(
+                        value = urlFieldValue,
+                        isPrivate = isPrivate,
+                        onValueChange = { nextValue ->
+                            val textChanged = nextValue.text != urlFieldValue.text
+                            urlFieldValue = nextValue
+                            if (textChanged) {
+                                onQueryChanged(nextValue.text)
+                            }
+                        },
+                        focusRequester = focusRequester,
+                        onSubmit = {
+                            val submitted = urlFieldValue.text.trim()
+                            onEditingUrlChanged(false)
+                            if (submitted.isNotEmpty()) {
+                                onSubmitUrl(submitted)
+                            }
+                        },
+                        onClearOrDismiss = {
+                            if (urlFieldValue.text.isNotEmpty()) {
+                                urlFieldValue = TextFieldValue("")
+                                onQueryChanged("")
+                            } else {
                                 onEditingUrlChanged(false)
-                                if (submitted.isNotEmpty()) {
-                                    onSubmitUrl(submitted)
-                                }
-                            },
-                            onClearOrDismiss = {
-                                if (urlFieldValue.text.isNotEmpty()) {
-                                    urlFieldValue = TextFieldValue("")
-                                    onQueryChanged("")
-                                } else {
-                                    onEditingUrlChanged(false)
-                                }
-                            },
-                        )
-                    } else {
-                        NavigationDockRow(
-                            activeTab = activeTab,
-                            displayHost = displayHost,
-                            tabCount = tabCount,
-                            extensionCount = extensionCount,
-                            isBookmarked = isBookmarked,
-                            onBack = onBack,
-                            onForward = onForward,
-                            onTapOmnibox = { onEditingUrlChanged(true) },
-                            onOpenSiteSettings = onOpenSiteSettings,
-                            onToggleReadingMode = onToggleReadingMode,
-                            onToggleBookmark = onToggleBookmark,
-                            onOpenExtensions = onOpenExtensions,
-                            onOpenTabs = onOpenTabs,
-                            onOpenTools = onOpenTools,
-                        )
-                    }
+                            }
+                        },
+                    )
+                } else {
+                    NavigationDockRow(
+                        activeTab = activeTab,
+                        displayHost = displayHost,
+                        tabCount = tabCount,
+                        extensionCount = extensionCount,
+                        isBookmarked = isBookmarked,
+                        onBack = onBack,
+                        onForward = onForward,
+                        onTapOmnibox = { onEditingUrlChanged(true) },
+                        onOpenSiteSettings = onOpenSiteSettings,
+                        onToggleReadingMode = onToggleReadingMode,
+                        onToggleBookmark = onToggleBookmark,
+                        onOpenExtensions = onOpenExtensions,
+                        onOpenTabs = onOpenTabs,
+                        onOpenTools = onOpenTools,
+                    )
+                }
+            }
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.background),
+    ) {
+        if (!isTopToolbar) {
+            if (showInlineSuggestions) {
+                AnimatedVisibility(
+                    visible = isEditingUrl && !isPrivate && suggestions.isNotEmpty(),
+                    enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
+                    exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                ) {
+                    OmniboxSuggestionsCard(
+                        suggestions = suggestions,
+                        onSelectSuggestion = onSelectSuggestion,
+                        onInsertSuggestion = { insertText ->
+                            urlFieldValue = TextFieldValue(
+                                text = insertText,
+                                selection = TextRange(insertText.length),
+                            )
+                            onQueryChanged(insertText)
+                        },
+                    )
+                }
+            }
+            BrowserPageProgressBar(
+                isLoading = isLoading,
+                progress = activeTab?.progress ?: 0,
+                isFirefoxUi = false,
+            )
+            toolbarCard()
+        } else {
+            toolbarCard()
+            BrowserPageProgressBar(
+                isLoading = isLoading,
+                progress = activeTab?.progress ?: 0,
+                isFirefoxUi = false,
+            )
+            if (showInlineSuggestions) {
+                AnimatedVisibility(
+                    visible = isEditingUrl && !isPrivate && suggestions.isNotEmpty(),
+                    enter = fadeIn() + expandVertically(expandFrom = Alignment.Top),
+                    exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Top),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                ) {
+                    OmniboxSuggestionsCard(
+                        suggestions = suggestions,
+                        onSelectSuggestion = onSelectSuggestion,
+                        onInsertSuggestion = { insertText ->
+                            urlFieldValue = TextFieldValue(
+                                text = insertText,
+                                selection = TextRange(insertText.length),
+                            )
+                            onQueryChanged(insertText)
+                        },
+                    )
                 }
             }
         }
@@ -249,7 +377,7 @@ fun FloatingBottomBar(
 }
 
 @Composable
-private fun OmniboxSuggestionsCard(
+internal fun OmniboxSuggestionsCard(
     suggestions: List<OmniboxSuggestion>,
     onSelectSuggestion: (OmniboxSuggestion) -> Unit,
     onInsertSuggestion: (String) -> Unit,

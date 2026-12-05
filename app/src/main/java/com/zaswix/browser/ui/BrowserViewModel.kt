@@ -1306,6 +1306,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun setToolbarAtTop(atTop: Boolean) {
+        viewModelScope.launch {
+            preferencesStore.setToolbarAtTop(atTop)
+        }
+    }
+
     fun toggleFirefoxUi() {
         setFirefoxUiEnabled(!preferencesFlow.value.firefoxUiEnabled)
     }

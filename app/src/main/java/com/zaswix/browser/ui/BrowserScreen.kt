@@ -21,10 +21,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -93,6 +95,7 @@ import com.zaswix.browser.ui.components.FenixDownloadsScreen
 import com.zaswix.browser.ui.components.FenixMenuBottomSheet
 import com.zaswix.browser.ui.components.FenixTabsScreen
 import com.zaswix.browser.ui.components.FindInPageBar
+import com.zaswix.browser.ui.components.FirefoxOmniboxSuggestionsCard
 import com.zaswix.browser.ui.components.FirefoxStartPage
 import com.zaswix.browser.ui.components.FirefoxToolbarBar
 import com.zaswix.browser.ui.components.FloatingBottomBar
@@ -101,6 +104,7 @@ import com.zaswix.browser.ui.components.GeckoWebView
 import com.zaswix.browser.ui.components.HistorySheet
 import com.zaswix.browser.ui.components.LoginAutofillSheet
 import com.zaswix.browser.ui.components.LoginSaveBottomSheet
+import com.zaswix.browser.ui.components.OmniboxSuggestionsCard
 import com.zaswix.browser.ui.components.PopupBlockedBanner
 import com.zaswix.browser.ui.components.SavedLoginsSheet
 import com.zaswix.browser.ui.components.SettingsSheet
@@ -146,8 +150,10 @@ fun BrowserScreen(
 
     var isEditingUrl by rememberSaveable { mutableStateOf(false) }
     var firefoxEditTriggerToken by remember { mutableIntStateOf(0) }
+    var insertedSuggestionPair by remember { mutableStateOf<Pair<Int, String>?>(null) }
     var showFenixMenu by remember { mutableStateOf(false) }
     val isFirefoxUi = uiState.preferences.firefoxUiEnabled
+    val toolbarAtTop = uiState.preferences.toolbarAtTop
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(Unit) {
@@ -365,312 +371,365 @@ fun BrowserScreen(
             .background(MaterialTheme.colorScheme.background),
     ) {
         val showWebViewport = activeTab != null && !activeTab.isBlank
+        val showToolbar = !isFullScreen && !uiState.isWebAppMode && !findInPage.isVisible &&
+            (!isFirefoxUi || showWebViewport || isEditingUrl)
+        val shouldPadImeOnOuterColumn = !isFullScreen && !toolbarAtTop && isEditingUrl
 
-        if (!showWebViewport) {
+        val viewportModifier = Modifier
+            .fillMaxSize()
+            .let { mod ->
+                if (!isFullScreen) mod.statusBarsPadding().navigationBarsPadding() else mod
+            }
+            .let { mod ->
+                if (shouldPadImeOnOuterColumn) mod.imePadding() else mod
+            }
+
+        val renderToolbar: @Composable () -> Unit = {
             if (isFirefoxUi) {
-                FirefoxStartPage(
+                FirefoxToolbarBar(
                     mozillaCore = viewModel.mozillaCore,
-                    preferences = uiState.preferences,
-                    bookmarks = uiState.bookmarks,
-                    tabCount = uiState.tabsState.tabs.size,
-                    isPrivateTab = activeTab?.isPrivate == true,
-                    onTapSearch = {
-                        isEditingUrl = true
-                        firefoxEditTriggerToken += 1
+                    activeTab = activeTab,
+                    suggestions = omniboxSuggestions,
+                    isEditingUrl = isEditingUrl,
+                    editTriggerToken = firefoxEditTriggerToken,
+                    onEditingUrlChanged = { editing ->
+                        isEditingUrl = editing
+                        if (!editing) {
+                            viewModel.clearOmniboxSuggestions()
+                        }
                     },
-                    onSelectSearchEngine = { engine -> viewModel.selectSearchEngine(engine) },
-                    onOpenUrl = { url -> viewModel.loadUrl(url) },
-                    onNewPrivateTab = {
-                        val nextPrivate = !(activeTab?.isPrivate == true)
-                        viewModel.createNewTab(isPrivate = nextPrivate)
+                    onQueryChanged = { query -> viewModel.onOmniboxQueryChanged(query) },
+                    onSelectSuggestion = { suggestion ->
+                        isEditingUrl = false
+                        viewModel.clearOmniboxSuggestions()
+                        if (suggestion.kind == SuggestionKind.WEB_SEARCH) {
+                            viewModel.submitOmnibox(suggestion.actionValue)
+                        } else {
+                            viewModel.loadUrl(suggestion.actionValue)
+                        }
                     },
+                    onSubmitUrl = { input -> viewModel.submitOmnibox(input) },
                     onOpenTabs = { viewModel.openModal(ActiveModal.TAB_SWITCHER) },
-                    onOpenMenu = { showFenixMenu = true },
-                    modifier = Modifier.fillMaxSize(),
+                    onOpenFenixMenu = { showFenixMenu = true },
+                    isTopToolbar = toolbarAtTop,
+                    showInlineSuggestions = false,
+                    insertedSuggestion = insertedSuggestionPair,
                 )
             } else {
-                StartPage(
-                    modifier = Modifier.fillMaxSize(),
-                    mozillaCore = viewModel.mozillaCore,
-                    shortcuts = uiState.preferences.homepageShortcuts,
-                    showShortcuts = uiState.preferences.homepageShortcutsEnabled,
-                    onOpenUrl = { url -> viewModel.loadUrl(url) },
-                    onCustomiseHomepage = { viewModel.openModal(ActiveModal.CUSTOMIZE_HOME) },
+                FloatingBottomBar(
+                    activeTab = activeTab,
+                    tabCount = uiState.tabsState.tabs.size,
+                    extensionCount = uiState.installedExtensions.size,
+                    isBookmarked = uiState.isCurrentPageBookmarked,
+                    isEditingUrl = isEditingUrl,
+                    suggestions = omniboxSuggestions,
+                    onEditingUrlChanged = { editing ->
+                        isEditingUrl = editing
+                        if (!editing) {
+                            viewModel.clearOmniboxSuggestions()
+                        }
+                    },
+                    onQueryChanged = { query -> viewModel.onOmniboxQueryChanged(query) },
+                    onSelectSuggestion = { suggestion ->
+                        isEditingUrl = false
+                        viewModel.clearOmniboxSuggestions()
+                        if (suggestion.kind == SuggestionKind.WEB_SEARCH) {
+                            viewModel.submitOmnibox(suggestion.actionValue)
+                        } else {
+                            viewModel.loadUrl(suggestion.actionValue)
+                        }
+                    },
+                    onBack = { viewModel.goBack() },
+                    onForward = { viewModel.goForward() },
+                    onSubmitUrl = { input -> viewModel.submitOmnibox(input) },
+                    onOpenSiteSettings = {
+                        isEditingUrl = false
+                        viewModel.clearOmniboxSuggestions()
+                        viewModel.openModal(ActiveModal.SITE_SETTINGS)
+                    },
+                    onToggleReadingMode = { viewModel.toggleReadingMode() },
+                    onToggleBookmark = { viewModel.toggleBookmarkForCurrentTab() },
+                    onOpenExtensions = {
+                        isEditingUrl = false
+                        viewModel.clearOmniboxSuggestions()
+                        viewModel.openModal(ActiveModal.EXTENSIONS)
+                    },
+                    onOpenTabs = {
+                        isEditingUrl = false
+                        viewModel.clearOmniboxSuggestions()
+                        viewModel.openModal(ActiveModal.TAB_SWITCHER)
+                    },
+                    onOpenTools = {
+                        isEditingUrl = false
+                        viewModel.clearOmniboxSuggestions()
+                        viewModel.openModal(ActiveModal.TOOLS)
+                    },
+                    isTopToolbar = toolbarAtTop,
+                    showInlineSuggestions = false,
+                    insertedSuggestion = insertedSuggestionPair,
                 )
-            }
-            if (!isFullScreen && activeTab != null && activeTab.crashState != TabCrashState.NONE) {
-                TabCrashRecoveryOverlay(
-                    crashState = activeTab.crashState,
-                    onReloadTab = { viewModel.recoverCrashedTab() },
-                    onCloseTab = { viewModel.closeActiveTab() },
-                )
-            }
-        } else {
-            val viewportModifier = Modifier
-                .fillMaxSize()
-                .let { mod -> if (!isFullScreen) mod.statusBarsPadding() else mod }
-                .let { mod -> if (uiState.isWebAppMode && !isFullScreen) mod.navigationBarsPadding() else mod }
-
-            Column(modifier = viewportModifier) {
-                if (uiState.isWebAppMode && !isFullScreen) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = uiState.webAppTitle.ifBlank {
-                                    activeTab.title.ifBlank { OmniboxInputParser.extractDisplayHost(activeTab.url) }
-                                },
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            IconButton(
-                                onClick = { viewModel.reloadOrStop() },
-                                modifier = Modifier.testTag("webapp_reload_button"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Refresh,
-                                    contentDescription = stringResource(R.string.tools_reload),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                            IconButton(
-                                onClick = { viewModel.exitWebAppMode() },
-                                modifier = Modifier.testTag("webapp_exit_button"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.OpenInBrowser,
-                                    contentDescription = stringResource(R.string.webapp_exit_cd),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Stable keyed slot preserves the single GeckoView surface across fullscreen and WebApp transitions
-                androidx.compose.runtime.key("gecko_viewport_slot") {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                    ) {
-                        GeckoWebView(
-                            session = activeSession,
-                            isLoading = activeTab.isLoading,
-                            canPullToRefresh = {
-                                !isFullScreen &&
-                                    !activeTab.isBlank &&
-                                    !activeTab.isReadingMode &&
-                                    activeTab.crashState == TabCrashState.NONE &&
-                                    viewModel.isActiveTabScrolledToTop()
-                            },
-                            onRefresh = { viewModel.reloadOrStop() },
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                        if (!isFullScreen && activeTab.crashState != TabCrashState.NONE) {
-                            TabCrashRecoveryOverlay(
-                                crashState = activeTab.crashState,
-                                onReloadTab = { viewModel.recoverCrashedTab() },
-                                onCloseTab = { viewModel.closeActiveTab() },
-                            )
-                        }
-
-                        val tabMedia = detectedMediaByTab[activeTab.id].orEmpty()
-                        val downloadableCount = tabMedia.count { it.isDownloadable }
-                        val currentSiteSettings = uiState.preferences.siteSettingsFor(activeTab.url)
-                        val playbackOk = !uiState.preferences.mediaButtonAfterPlaybackOnly ||
-                            playbackStartedTabs.contains(activeTab.id)
-                        val showMediaFab = !isFullScreen &&
-                            !isEditingUrl &&
-                            uiState.preferences.mediaDownloadButtonEnabled &&
-                            !currentSiteSettings.hideMediaDownloadButton &&
-                            downloadableCount > 0 &&
-                            playbackOk
-
-                        if (showMediaFab) {
-                            val isExtractingMedia = tabMedia.any { it.isEnrichingFormats }
-                            FloatingMediaDownloadButton(
-                                downloadableCount = downloadableCount,
-                                snapRight = uiState.preferences.mediaButtonSnapRight,
-                                verticalFraction = uiState.preferences.mediaButtonVerticalFraction,
-                                onPositionChanged = { snapRight, fraction ->
-                                    viewModel.saveMediaButtonPosition(snapRight, fraction)
-                                },
-                                onClick = { viewModel.openModal(ActiveModal.DETECTED_MEDIA) },
-                                onLongPressHideForSite = { viewModel.hideMediaButtonForCurrentSite() },
-                                isExtracting = isExtractingMedia,
-                            )
-                        }
-                    }
-                }
             }
         }
 
-        if (!isFullScreen) {
-            // Live in-app download progress banner for both normal (yt-dlp/HTTP) and private downloads
-            val activeDownload = uiState.downloads.firstOrNull {
-                it.status == DownloadStatus.DOWNLOADING
-            }
-            if (activeDownload != null && pendingPopup == null) {
-                ActiveDownloadProgressBanner(
-                    record = activeDownload,
-                    onOpenDownloads = { viewModel.openModal(ActiveModal.DOWNLOADS) },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(
-                            start = 12.dp,
-                            end = 12.dp,
-                            bottom = if (uiState.isWebAppMode) 16.dp else 84.dp,
-                        ),
-                )
+        Column(modifier = viewportModifier) {
+            if (uiState.isWebAppMode && !isFullScreen && activeTab != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = uiState.webAppTitle.ifBlank {
+                                activeTab.title.ifBlank { OmniboxInputParser.extractDisplayHost(activeTab.url) }
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(
+                            onClick = { viewModel.reloadOrStop() },
+                            modifier = Modifier.testTag("webapp_reload_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = stringResource(R.string.tools_reload),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        IconButton(
+                            onClick = { viewModel.exitWebAppMode() },
+                            modifier = Modifier.testTag("webapp_exit_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.OpenInBrowser,
+                                contentDescription = stringResource(R.string.webapp_exit_cd),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            } else if (showToolbar && toolbarAtTop) {
+                renderToolbar()
             }
 
-            // Popup Allow / Block banner anchored above floating bottom dock
-            val popup = pendingPopup
-            if (popup != null) {
-                PopupBlockedBanner(
-                    request = popup,
-                    onAllow = { viewModel.promptDelegate.confirmPopup(allow = true) },
-                    onBlock = { viewModel.promptDelegate.confirmPopup(allow = false) },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(
-                            start = 12.dp,
-                            end = 12.dp,
-                            bottom = if (uiState.isWebAppMode) 16.dp else 84.dp,
-                        ),
-                )
-            }
-
-            // Snackbar anchored above the floating bottom bar
-            SnackbarHost(
-                hostState = snackbarHostState,
+            Box(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(
-                        bottom = if (uiState.isWebAppMode) 18.dp else 86.dp,
-                        start = 16.dp,
-                        end = 16.dp,
-                    ),
-            ) { data ->
-                Snackbar(
-                    snackbarData = data,
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    shape = MaterialTheme.shapes.medium,
-                )
-            }
-
-            if (!uiState.isWebAppMode) {
-                if (findInPage.isVisible) {
-                    FindInPageBar(
-                        state = findInPage,
-                        onQueryChange = { viewModel.updateFindQuery(it) },
-                        onPrevious = { viewModel.findNext(backwards = true) },
-                        onNext = { viewModel.findNext(backwards = false) },
-                        onClose = { viewModel.closeFindInPage() },
-                        modifier = Modifier.align(Alignment.BottomCenter),
-                    )
-                } else if (isFirefoxUi) {
-                    if (showWebViewport || isEditingUrl) {
-                        FirefoxToolbarBar(
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
+                if (!showWebViewport) {
+                    if (isFirefoxUi) {
+                        FirefoxStartPage(
                             mozillaCore = viewModel.mozillaCore,
-                            activeTab = activeTab,
-                            suggestions = omniboxSuggestions,
-                            isEditingUrl = isEditingUrl,
-                            editTriggerToken = firefoxEditTriggerToken,
-                            onEditingUrlChanged = { editing ->
-                                isEditingUrl = editing
-                                if (!editing) {
-                                    viewModel.clearOmniboxSuggestions()
-                                }
+                            preferences = uiState.preferences,
+                            bookmarks = uiState.bookmarks,
+                            tabCount = uiState.tabsState.tabs.size,
+                            isPrivateTab = activeTab?.isPrivate == true,
+                            onTapSearch = {
+                                isEditingUrl = true
+                                firefoxEditTriggerToken += 1
                             },
-                            onQueryChanged = { query -> viewModel.onOmniboxQueryChanged(query) },
-                            onSelectSuggestion = { suggestion ->
-                                isEditingUrl = false
-                                viewModel.clearOmniboxSuggestions()
-                                if (suggestion.kind == SuggestionKind.WEB_SEARCH) {
-                                    viewModel.submitOmnibox(suggestion.actionValue)
-                                } else {
-                                    viewModel.loadUrl(suggestion.actionValue)
-                                }
+                            onSelectSearchEngine = { engine -> viewModel.selectSearchEngine(engine) },
+                            onOpenUrl = { url -> viewModel.loadUrl(url) },
+                            onNewPrivateTab = {
+                                val nextPrivate = !(activeTab?.isPrivate == true)
+                                viewModel.createNewTab(isPrivate = nextPrivate)
                             },
-                            onSubmitUrl = { input -> viewModel.submitOmnibox(input) },
                             onOpenTabs = { viewModel.openModal(ActiveModal.TAB_SWITCHER) },
-                            onOpenFenixMenu = { showFenixMenu = true },
-                            modifier = Modifier.align(Alignment.BottomCenter),
+                            onOpenMenu = { showFenixMenu = true },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        StartPage(
+                            modifier = Modifier.fillMaxSize(),
+                            mozillaCore = viewModel.mozillaCore,
+                            shortcuts = uiState.preferences.homepageShortcuts,
+                            showShortcuts = uiState.preferences.homepageShortcutsEnabled,
+                            onOpenUrl = { url -> viewModel.loadUrl(url) },
+                            onCustomiseHomepage = { viewModel.openModal(ActiveModal.CUSTOMIZE_HOME) },
+                        )
+                    }
+                    if (!isFullScreen && activeTab != null && activeTab.crashState != TabCrashState.NONE) {
+                        TabCrashRecoveryOverlay(
+                            crashState = activeTab.crashState,
+                            onReloadTab = { viewModel.recoverCrashedTab() },
+                            onCloseTab = { viewModel.closeActiveTab() },
                         )
                     }
                 } else {
-                    FloatingBottomBar(
-                        activeTab = activeTab,
-                        tabCount = uiState.tabsState.tabs.size,
-                        extensionCount = uiState.installedExtensions.size,
-                        isBookmarked = uiState.isCurrentPageBookmarked,
-                        isEditingUrl = isEditingUrl,
-                        suggestions = omniboxSuggestions,
-                        onEditingUrlChanged = { editing ->
-                            isEditingUrl = editing
-                            if (!editing) {
-                                viewModel.clearOmniboxSuggestions()
+                    // Stable keyed slot preserves the single GeckoView surface across fullscreen and WebApp transitions
+                    androidx.compose.runtime.key("gecko_viewport_slot") {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            GeckoWebView(
+                                session = activeSession,
+                                isLoading = activeTab!!.isLoading,
+                                canPullToRefresh = {
+                                    !isFullScreen &&
+                                        !activeTab.isBlank &&
+                                        !activeTab.isReadingMode &&
+                                        activeTab.crashState == TabCrashState.NONE &&
+                                        viewModel.isActiveTabScrolledToTop()
+                                },
+                                onRefresh = { viewModel.reloadOrStop() },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            if (!isFullScreen && activeTab.crashState != TabCrashState.NONE) {
+                                TabCrashRecoveryOverlay(
+                                    crashState = activeTab.crashState,
+                                    onReloadTab = { viewModel.recoverCrashedTab() },
+                                    onCloseTab = { viewModel.closeActiveTab() },
+                                )
                             }
-                        },
-                        onQueryChanged = { query -> viewModel.onOmniboxQueryChanged(query) },
-                        onSelectSuggestion = { suggestion ->
-                            isEditingUrl = false
-                            viewModel.clearOmniboxSuggestions()
-                            if (suggestion.kind == SuggestionKind.WEB_SEARCH) {
-                                viewModel.submitOmnibox(suggestion.actionValue)
-                            } else {
-                                viewModel.loadUrl(suggestion.actionValue)
+
+                            val tabMedia = detectedMediaByTab[activeTab.id].orEmpty()
+                            val downloadableCount = tabMedia.count { it.isDownloadable }
+                            val currentSiteSettings = uiState.preferences.siteSettingsFor(activeTab.url)
+                            val playbackOk = !uiState.preferences.mediaButtonAfterPlaybackOnly ||
+                                playbackStartedTabs.contains(activeTab.id)
+                            val showMediaFab = !isFullScreen &&
+                                !isEditingUrl &&
+                                uiState.preferences.mediaDownloadButtonEnabled &&
+                                !currentSiteSettings.hideMediaDownloadButton &&
+                                downloadableCount > 0 &&
+                                playbackOk
+
+                            if (showMediaFab) {
+                                val isExtractingMedia = tabMedia.any { it.isEnrichingFormats }
+                                FloatingMediaDownloadButton(
+                                    downloadableCount = downloadableCount,
+                                    snapRight = uiState.preferences.mediaButtonSnapRight,
+                                    verticalFraction = uiState.preferences.mediaButtonVerticalFraction,
+                                    onPositionChanged = { snapRight, fraction ->
+                                        viewModel.saveMediaButtonPosition(snapRight, fraction)
+                                    },
+                                    onClick = { viewModel.openModal(ActiveModal.DETECTED_MEDIA) },
+                                    onLongPressHideForSite = { viewModel.hideMediaButtonForCurrentSite() },
+                                    isExtracting = isExtractingMedia,
+                                )
                             }
-                        },
-                        onBack = { viewModel.goBack() },
-                        onForward = { viewModel.goForward() },
-                        onSubmitUrl = { input -> viewModel.submitOmnibox(input) },
-                        onOpenSiteSettings = {
-                            isEditingUrl = false
-                            viewModel.clearOmniboxSuggestions()
-                            viewModel.openModal(ActiveModal.SITE_SETTINGS)
-                        },
-                        onToggleReadingMode = { viewModel.toggleReadingMode() },
-                        onToggleBookmark = { viewModel.toggleBookmarkForCurrentTab() },
-                        onOpenExtensions = {
-                            isEditingUrl = false
-                            viewModel.clearOmniboxSuggestions()
-                            viewModel.openModal(ActiveModal.EXTENSIONS)
-                        },
-                        onOpenTabs = {
-                            isEditingUrl = false
-                            viewModel.clearOmniboxSuggestions()
-                            viewModel.openModal(ActiveModal.TAB_SWITCHER)
-                        },
-                        onOpenTools = {
-                            isEditingUrl = false
-                            viewModel.clearOmniboxSuggestions()
-                            viewModel.openModal(ActiveModal.TOOLS)
-                        },
-                        modifier = Modifier.align(Alignment.BottomCenter),
-                    )
+                        }
+                    }
+                }
+
+                // Omnibox suggestions overlay anchored inside safe viewport without resizing GeckoWebView
+                val showSuggestionsOverlay = !isFullScreen &&
+                    !uiState.isWebAppMode &&
+                    isEditingUrl &&
+                    omniboxSuggestions.isNotEmpty() &&
+                    (isFirefoxUi || activeTab?.isPrivate != true)
+                if (showSuggestionsOverlay) {
+                    Box(
+                        modifier = Modifier
+                            .align(if (toolbarAtTop) Alignment.TopCenter else Alignment.BottomCenter)
+                            .widthIn(max = 720.dp)
+                            .fillMaxWidth()
+                            .let { mod -> if (toolbarAtTop) mod.imePadding() else mod }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        if (isFirefoxUi) {
+                            FirefoxOmniboxSuggestionsCard(
+                                suggestions = omniboxSuggestions,
+                                onSelectSuggestion = { suggestion ->
+                                    isEditingUrl = false
+                                    viewModel.clearOmniboxSuggestions()
+                                    if (suggestion.kind == SuggestionKind.WEB_SEARCH) {
+                                        viewModel.submitOmnibox(suggestion.actionValue)
+                                    } else {
+                                        viewModel.loadUrl(suggestion.actionValue)
+                                    }
+                                },
+                            )
+                        } else {
+                            OmniboxSuggestionsCard(
+                                suggestions = omniboxSuggestions,
+                                onSelectSuggestion = { suggestion ->
+                                    isEditingUrl = false
+                                    viewModel.clearOmniboxSuggestions()
+                                    if (suggestion.kind == SuggestionKind.WEB_SEARCH) {
+                                        viewModel.submitOmnibox(suggestion.actionValue)
+                                    } else {
+                                        viewModel.loadUrl(suggestion.actionValue)
+                                    }
+                                },
+                                onInsertSuggestion = { insertText ->
+                                    val nextToken = (insertedSuggestionPair?.first ?: 0) + 1
+                                    insertedSuggestionPair = nextToken to insertText
+                                },
+                            )
+                        }
+                    }
+                }
+
+                if (!isFullScreen) {
+                    // Live in-app download progress banner for both normal (yt-dlp/HTTP) and private downloads
+                    val activeDownload = uiState.downloads.firstOrNull {
+                        it.status == DownloadStatus.DOWNLOADING
+                    }
+                    if (activeDownload != null && pendingPopup == null) {
+                        ActiveDownloadProgressBanner(
+                            record = activeDownload,
+                            onOpenDownloads = { viewModel.openModal(ActiveModal.DOWNLOADS) },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                        )
+                    }
+
+                    // Popup Allow / Block banner anchored cleanly above the bottom viewport edge
+                    val popup = pendingPopup
+                    if (popup != null) {
+                        PopupBlockedBanner(
+                            request = popup,
+                            onAllow = { viewModel.promptDelegate.confirmPopup(allow = true) },
+                            onBlock = { viewModel.promptDelegate.confirmPopup(allow = false) },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                        )
+                    }
+
+                    // Snackbar anchored cleanly above the bottom viewport edge
+                    SnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                    ) { data ->
+                        Snackbar(
+                            snackbarData = data,
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            shape = MaterialTheme.shapes.medium,
+                        )
+                    }
                 }
             }
+
+            if (showToolbar && !toolbarAtTop) {
+                renderToolbar()
+            }
+        }
+
+        if (!isFullScreen && !uiState.isWebAppMode && findInPage.isVisible) {
+            FindInPageBar(
+                state = findInPage,
+                onQueryChange = { viewModel.updateFindQuery(it) },
+                onPrevious = { viewModel.findNext(backwards = true) },
+                onNext = { viewModel.findNext(backwards = false) },
+                onClose = { viewModel.closeFindInPage() },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
         }
 
         if (uiState.activeModal == ActiveModal.DOWNLOADS) {
@@ -823,6 +882,7 @@ fun BrowserScreen(
                     tabs = uiState.tabsState.tabs,
                     groups = uiState.tabsState.groups,
                     activeTabId = uiState.tabsState.activeTabId,
+                    mozillaCore = viewModel.mozillaCore,
                     onDismiss = { viewModel.dismissModal() },
                     onSelectTab = { viewModel.selectTab(it) },
                     onCloseTab = { viewModel.closeTab(it) },
@@ -905,6 +965,7 @@ fun BrowserScreen(
                 },
                 onChangeGlobalTextSizePercent = { viewModel.setGlobalTextSizePercent(it) },
                 onToggleFirefoxUi = { viewModel.setFirefoxUiEnabled(it) },
+                onToggleToolbarAtTop = { viewModel.setToolbarAtTop(it) },
                 onToggleMediaDownloadButton = { viewModel.setMediaDownloadButtonEnabled(it) },
                 onToggleMediaAfterPlayback = { viewModel.setMediaButtonAfterPlaybackOnly(it) },
                 onSelectAutoplayPolicy = { viewModel.setAutoplayPolicy(it) },

@@ -220,4 +220,54 @@ class YtDlpMediaEngineTest {
         )
         assertEquals(50L * 1024L * 1024L, clipBytes)
     }
+
+    @Test
+    fun `extracts dubbed multi-audio tracks preferring non-DRC m4a and builds multistream selector`() {
+        val rawJson = """
+            {
+              "title": "MrBeast Dubbed Video",
+              "duration": 60,
+              "formats": [
+                {"format_id": "137", "vcodec": "avc1", "acodec": "none", "height": 1080, "ext": "mp4", "filesize": 40000000},
+                {"format_id": "251-0", "vcodec": "none", "acodec": "opus", "ext": "webm", "language": "en", "language_preference": 10, "format_note": "English original, medium", "abr": 130.0},
+                {"format_id": "140-0", "vcodec": "none", "acodec": "mp4a.40.2", "ext": "m4a", "language": "en", "language_preference": 10, "format_note": "English original, medium", "abr": 129.0, "filesize": 1000000},
+                {"format_id": "140-1-drc", "vcodec": "none", "acodec": "mp4a.40.2", "ext": "m4a", "language": "hi", "language_preference": -1, "format_note": "Hindi, medium (DRC)", "abr": 129.0, "filesize": 1000000},
+                {"format_id": "140-1", "vcodec": "none", "acodec": "mp4a.40.2", "ext": "m4a", "language": "hi", "language_preference": -1, "format_note": "Hindi, medium", "abr": 129.0, "filesize": 1100000},
+                {"format_id": "251-2", "vcodec": "none", "acodec": "opus", "ext": "webm", "language": "es", "language_preference": -1, "format_note": "Spanish, medium", "abr": 130.0, "filesize": 1050000}
+              ]
+            }
+        """.trimIndent().replace("\n", " ")
+
+        val meta = YtDlpMediaEngine.parseSingleJsonMetadata(rawJson, "https://www.youtube.com/watch?v=dub123")!!
+        assertEquals(3, meta.availableAudioTracks.size)
+
+        val firstTrack = meta.availableAudioTracks[0]
+        assertEquals("en", firstTrack.languageCode)
+        assertEquals("140-0", firstTrack.formatId)
+        assertTrue(firstTrack.isDefault)
+        assertTrue(firstTrack.label.contains("Original"))
+
+        val secondTrack = meta.availableAudioTracks[1]
+        assertEquals("hi", secondTrack.languageCode)
+        assertEquals("140-1", secondTrack.formatId)
+        assertFalse(secondTrack.isDefault)
+
+        val multiResolved = YtDlpMediaEngine.resolveEffectiveFormatSelector(
+            requestedFormatSelector = YtDlpMediaEngine.videoSelectorForMaxHeight(1080),
+            audioFormat = "",
+            selectedAudioSelectors = listOf(firstTrack.formatSelector, secondTrack.formatSelector),
+        )
+        assertTrue(multiResolved.useAudioMultistreams)
+        assertTrue(multiResolved.formatSelector.contains("[height<=1080]"))
+        assertTrue(multiResolved.formatSelector.contains("140-0"))
+        assertTrue(multiResolved.formatSelector.contains("140-1"))
+
+        val singleAudioResolved = YtDlpMediaEngine.resolveEffectiveFormatSelector(
+            requestedFormatSelector = "bestaudio/best",
+            audioFormat = "mp3",
+            selectedAudioSelectors = listOf(secondTrack.formatSelector),
+        )
+        assertFalse(singleAudioResolved.useAudioMultistreams)
+        assertTrue(singleAudioResolved.formatSelector.contains("140-1"))
+    }
 }
