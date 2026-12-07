@@ -60,7 +60,7 @@ fun GeckoWebView(
             )
             setColorSchemeColors(0xFFE4E4E7.toInt())
             setProgressBackgroundColorSchemeColor(0xFF1F1F24.toInt())
-            canPullToRefresh = { latestCanPull() }
+            this.canPullToRefresh = { latestCanPull() }
             setOnRefreshListener {
                 if (latestCanPull()) {
                     pullRefreshActive = true
