@@ -122,4 +122,26 @@ class MediaDetectionRepositoryTest {
         repo.clearTab("tab-1")
         assertTrue(repo.mediaByTab.value["tab-1"].isNullOrEmpty())
     }
+
+    @Test
+    fun `pairs EXT-X-MEDIA TYPE=AUDIO group playlists onto HD HLS variants`() {
+        val masterWithSeparateAudio = """
+            #EXTM3U
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud-hi",NAME="English",LANGUAGE="en",DEFAULT=NO,URI="audio_en/prog.m3u8"
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud-hi",NAME="Hindi",LANGUAGE="hi",DEFAULT=YES,URI="audio_hi/prog.m3u8"
+            #EXT-X-STREAM-INF:BANDWIDTH=3200000,RESOLUTION=1920x1080,AUDIO="aud-hi"
+            1080p/video.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=600000,RESOLUTION=640x360
+            360p/muxed.m3u8
+        """.trimIndent()
+
+        val parsed = MediaDetectionRepository.parseHlsPlaylist(
+            masterWithSeparateAudio,
+            "https://stream.example.com/movie/master.m3u8",
+        ) as HlsPlaylistInfo.Master
+
+        assertEquals(2, parsed.variants.size)
+        assertEquals("https://stream.example.com/movie/audio_hi/prog.m3u8", parsed.variants[0].audioUrl)
+        assertEquals("", parsed.variants[1].audioUrl)
+    }
 }

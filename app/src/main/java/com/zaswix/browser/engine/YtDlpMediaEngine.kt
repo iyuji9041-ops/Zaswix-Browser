@@ -91,7 +91,7 @@ object YtDlpMediaEngine {
     private var initialized: Boolean = false
 
     const val DEFAULT_VIDEO_SELECTOR =
-        "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best"
+        "bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best"
 
     private suspend fun ensureInitialized(context: Context) {
         if (initialized) return
@@ -204,6 +204,22 @@ object YtDlpMediaEngine {
         val lower = message?.lowercase(Locale.US).orEmpty()
         return lower.contains("requested format is not available") ||
             lower.contains("no video formats found")
+    }
+
+    internal fun looksLikeSubtitleDownloadError(message: String?): Boolean {
+        val lower = message?.lowercase(Locale.US).orEmpty()
+        return lower.contains("unable to download video subtitles") ||
+            (lower.contains("subtitle") && lower.contains("429")) ||
+            (lower.contains("subtitles") && lower.contains("http error"))
+    }
+
+    internal fun sanitizeSubtitleLanguages(rawLangs: String): String {
+        val clean = rawLangs.trim()
+        if (clean.isEmpty() || clean.equals("all", ignoreCase = true)) {
+            // Avoid requesting 150+ YouTube auto-translate tracks (which triggers HTTP 429 on tracks like ab-ar).
+            return "en.*,hi.*,es.*,fr.*,de.*,ja.*,ko.*,pt.*,ar.*,ru.*,.*-orig,-live_chat"
+        }
+        return "$clean,-live_chat"
     }
 
     internal fun looksLikeOutdatedExtractorError(message: String?): Boolean {
@@ -544,8 +560,26 @@ object YtDlpMediaEngine {
             throw ce
         } catch (err: Throwable) {
             val cleanAudioExt = audioFormat.trim().lowercase(Locale.US)
-            val hasMultiAudio = cleanAudioExt.isEmpty() && downloadOptions.audioTrackSelectors.size > 1
-            if (hasMultiAudio && looksLikeMuxerContainerError(err.message)) {
+            if (downloadOptions.includeSubtitles && looksLikeSubtitleDownloadError(err.message)) {
+                // Subtitle rate limits (e.g. HTTP 429) must never fail the main video download.
+                workDir.listFiles()?.forEach { runCatching { it.deleteRecursively() } }
+                return@withContext executeYtDlpDownload(
+                    context = context,
+                    cleanUrl = cleanUrl,
+                    formatSelector = formatSelector,
+                    audioFormat = audioFormat,
+                    forceMergeMp4 = true,
+                    workDir = workDir,
+                    userAgent = userAgent,
+                    cookie = cookie,
+                    referer = referer,
+                    isPrivate = isPrivate,
+                    processId = processId,
+                    downloadOptions = downloadOptions.copy(includeSubtitles = false),
+                    onProgress = onProgress,
+                )
+            }
+            if (cleanAudioExt.isEmpty() && looksLikeMuxerContainerError(err.message)) {
                 workDir.listFiles()?.forEach { runCatching { it.deleteRecursively() } }
                 return@withContext executeYtDlpDownload(
                     context = context,
@@ -560,7 +594,7 @@ object YtDlpMediaEngine {
                     referer = referer,
                     isPrivate = isPrivate,
                     processId = processId,
-                    downloadOptions = downloadOptions,
+                    downloadOptions = downloadOptions.copy(embedThumbnail = false),
                     onProgress = onProgress,
                 )
             }
@@ -696,11 +730,13 @@ object YtDlpMediaEngine {
                     addOption("--merge-output-format", mergeOutputFormat.ifBlank { "mp4" })
                 }
                 if (downloadOptions.includeSubtitles) {
+                    addOption("--ignore-errors")
                     addOption("--write-subs")
                     addOption("--write-auto-subs")
                     addOption("--embed-subs")
+                    addOption("--sleep-subtitles", "1")
                     addOption("--sub-format", "srt/vtt/best")
-                    addOption("--sub-langs", downloadOptions.subtitleLanguages.ifBlank { "en,.*-orig" })
+                    addOption("--sub-langs", sanitizeSubtitleLanguages(downloadOptions.subtitleLanguages))
                 }
             }
         }
@@ -757,15 +793,7 @@ object YtDlpMediaEngine {
             runCatching { cookieFile?.delete() }
         }
 
-        val outputFile = workDir.listFiles()
-            ?.filter { file ->
-                file.isFile &&
-                    !file.name.endsWith(".part", ignoreCase = true) &&
-                    !file.name.endsWith(".ytdl", ignoreCase = true) &&
-                    !file.name.endsWith(".temp", ignoreCase = true) &&
-                    file.length() > 0L
-            }
-            ?.maxByOrNull { it.length() }
+        val outputFile = resolveCompletedMediaFile(workDir, isAudioOnly = cleanAudioExt.isNotEmpty())
             ?: throw IOException("yt-dlp finished without a playable output file")
 
         val mime = detectOutputMimeType(outputFile.name)
@@ -1214,7 +1242,62 @@ object YtDlpMediaEngine {
     private val ETA_REGEX = Regex("\\bETA\\s+(\\d{1,2}:\\d{2}(?::\\d{2})?)\\b", RegexOption.IGNORE_CASE)
 
     internal fun videoSelectorForMaxHeight(height: Int): String {
-        return "bestvideo[height<=$height][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=$height]+bestaudio/best[height<=$height]/best[ext=mp4]/best"
+        return "bestvideo[height<=$height][ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[height<=$height][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=$height]+bestaudio/best[height<=$height]/best[ext=mp4]/best"
+    }
+
+    /**
+     * Resolves the finished playable media file in [workDir].
+     * If yt-dlp / FFmpeg left separate unmerged video + audio track files, muxes them via
+     * Android's MediaExtractor + MediaMuxer into a single MP4 so HD videos never lose audio.
+     */
+    internal fun resolveCompletedMediaFile(
+        workDir: File,
+        isAudioOnly: Boolean,
+    ): File? {
+        val ignoredSuffixes = setOf("part", "ytdl", "temp", "jpg", "jpeg", "png", "webp", "vtt", "srt", "ass", "json", "description")
+        val mediaFiles = workDir.listFiles()
+            ?.filter { file ->
+                val ext = file.extension.lowercase(Locale.US)
+                file.isFile && file.length() > 0L && ext !in ignoredSuffixes
+            }
+            .orEmpty()
+        if (mediaFiles.isEmpty()) return null
+        if (isAudioOnly || mediaFiles.size == 1) {
+            return mediaFiles.maxByOrNull { it.length() }
+        }
+
+        val inspected = mediaFiles.map { file ->
+            file to HlsMediaDownloader.inspectTrackPresence(file)
+        }
+        val alreadyMerged = inspected.firstOrNull { (_, tracks) -> tracks.first && tracks.second }?.first
+        if (alreadyMerged != null) return alreadyMerged
+
+        val videoOnly = inspected
+            .filter { (_, tracks) -> tracks.first && !tracks.second }
+            .maxByOrNull { it.first.length() }
+            ?.first
+        val audioOnlyFiles = inspected
+            .filter { (_, tracks) -> !tracks.first && tracks.second }
+            .map { it.first }
+
+        if (videoOnly != null && audioOnlyFiles.isNotEmpty()) {
+            val baseName = videoOnly.nameWithoutExtension.replace(Regex("\\.f\\d+$"), "").ifBlank { "merged_video" }
+            val mergedTarget = File(workDir, "$baseName.mp4")
+            val remuxTarget = if (mergedTarget == videoOnly) {
+                File(workDir, "${baseName}_muxed.mp4")
+            } else {
+                mergedTarget
+            }
+            val muxed = runCatching {
+                HlsMediaDownloader.remuxFilesToMp4(listOf(videoOnly) + audioOnlyFiles, remuxTarget)
+            }.getOrDefault(false)
+            if (muxed && remuxTarget.exists() && remuxTarget.length() > 0L) {
+                runCatching { videoOnly.delete() }
+                audioOnlyFiles.forEach { runCatching { it.delete() } }
+                return remuxTarget
+            }
+        }
+        return mediaFiles.maxByOrNull { it.length() }
     }
 
     internal fun formatApproxSize(bytes: Long): String {

@@ -38,6 +38,7 @@ data class HlsVariant(
     val formatSelector: String = "",
     val audioFormat: String = "",
     val estimatedSizeBytes: Long = -1L,
+    val audioUrl: String = "",
 )
 
 data class AudioTrackOption(
@@ -557,7 +558,7 @@ class MediaDetectionRepository(
         private const val MAX_PLAYLIST_BYTES = 2L * 1024L * 1024L
 
         private val KNOWN_MEDIA_EXT_REGEX =
-            Regex(".*\\.(mp4|webm|m4v|mov|mp3|m4a|aac|ogg|opus|flac|wav|m3u8|mpd)(\\?.*|#.*)?$", RegexOption.IGNORE_CASE)
+            Regex(".*\\.(mp4|webm|mkv|m4v|mov|mp3|m4a|aac|ogg|opus|flac|wav|m3u8|mpd)(\\?.*|#.*)?$", RegexOption.IGNORE_CASE)
 
         fun isSupportedHttpUrl(url: String): Boolean {
             val lower = url.trim().lowercase()
@@ -622,6 +623,26 @@ class MediaDetectionRepository(
             }
 
             if (lines.any { it.startsWith("#EXT-X-STREAM-INF:", ignoreCase = true) }) {
+                // Parse #EXT-X-MEDIA:TYPE=AUDIO entries first so demuxed HD streams (480p/720p/1080p)
+                // pair their matching audio playlist URI onto each HlsVariant.
+                val audioUrlByGroup = mutableMapOf<String, String>()
+                val defaultAudioByGroup = mutableMapOf<String, Boolean>()
+                for (line in lines) {
+                    if (!line.startsWith("#EXT-X-MEDIA:", ignoreCase = true)) continue
+                    val attrs = line.substringAfter(':', "")
+                    val mediaType = extractHlsAttribute(attrs, "TYPE").orEmpty()
+                    if (!mediaType.equals("AUDIO", ignoreCase = true)) continue
+                    val groupId = extractHlsAttribute(attrs, "GROUP-ID")?.takeIf { it.isNotBlank() } ?: continue
+                    val rawUri = extractHlsAttribute(attrs, "URI")?.takeIf { it.isNotBlank() } ?: continue
+                    val resolvedAudioUri = runCatching { URL(URL(baseUrl), rawUri).toString() }.getOrNull() ?: continue
+                    val isDefault = extractHlsAttribute(attrs, "DEFAULT").equals("YES", ignoreCase = true)
+                    val alreadyDefault = defaultAudioByGroup[groupId] == true
+                    if (!audioUrlByGroup.containsKey(groupId) || (isDefault && !alreadyDefault)) {
+                        audioUrlByGroup[groupId] = resolvedAudioUri
+                        defaultAudioByGroup[groupId] = isDefault
+                    }
+                }
+
                 val variants = mutableListOf<HlsVariant>()
                 var pendingInfo: String? = null
                 for (line in lines) {
@@ -635,12 +656,19 @@ class MediaDetectionRepository(
                                 .find(pendingInfo)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: -1L
                             val resolution = Regex("RESOLUTION=(\\d+x\\d+)", RegexOption.IGNORE_CASE)
                                 .find(pendingInfo)?.groupValues?.getOrNull(1).orEmpty()
+                            val audioGroup = extractHlsAttribute(pendingInfo, "AUDIO").orEmpty()
+                            val matchedAudioUrl = if (audioGroup.isNotEmpty()) {
+                                audioUrlByGroup[audioGroup].orEmpty()
+                            } else {
+                                ""
+                            }
                             variants.add(
                                 HlsVariant(
                                     url = variantUrl,
                                     bandwidth = bandwidth,
                                     resolution = resolution,
                                     label = formatVariantLabel(resolution, bandwidth),
+                                    audioUrl = matchedAudioUrl,
                                 ),
                             )
                         }
@@ -696,6 +724,14 @@ class MediaDetectionRepository(
             }
             return listOf(resPart, bwPart).filter { it.isNotEmpty() }.joinToString(" • ")
                 .ifEmpty { "Stream" }
+        }
+
+        private fun extractHlsAttribute(attrs: String, key: String): String? {
+            val quoted = Regex("(?:^|,)\\s*$key=\"([^\"]+)\"", RegexOption.IGNORE_CASE)
+                .find(attrs)?.groupValues?.getOrNull(1)?.trim()
+            if (!quoted.isNullOrBlank()) return quoted
+            return Regex("(?:^|,)\\s*$key=([^,]+)", RegexOption.IGNORE_CASE)
+                .find(attrs)?.groupValues?.getOrNull(1)?.trim()?.trim('"')
         }
 
         private fun fallbackTitleFromUrl(url: String): String {

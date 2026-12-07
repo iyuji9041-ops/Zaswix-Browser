@@ -966,6 +966,8 @@ fun BrowserScreen(
                 onChangeGlobalTextSizePercent = { viewModel.setGlobalTextSizePercent(it) },
                 onToggleFirefoxUi = { viewModel.setFirefoxUiEnabled(it) },
                 onToggleToolbarAtTop = { viewModel.setToolbarAtTop(it) },
+                onToggleAdBlocker = { viewModel.setAdBlockerEnabled(it) },
+                onToggleOpenLinksInSameTab = { viewModel.setOpenLinksInSameTab(it) },
                 onToggleMediaDownloadButton = { viewModel.setMediaDownloadButtonEnabled(it) },
                 onToggleMediaAfterPlayback = { viewModel.setMediaButtonAfterPlaybackOnly(it) },
                 onSelectAutoplayPolicy = { viewModel.setAutoplayPolicy(it) },

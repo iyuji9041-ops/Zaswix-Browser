@@ -331,10 +331,46 @@
     }
   });
 
+  function neutralizeClickjackOverlays() {
+    try {
+      if (!document.querySelector("video")) return;
+      const vw = window.innerWidth || 0;
+      const vh = window.innerHeight || 0;
+      if (vw < 200 || vh < 200) return;
+      const candidates = document.querySelectorAll("div, a, span");
+      const limit = Math.min(candidates.length, 250);
+      for (let i = 0; i < limit; i++) {
+        const el = candidates[i];
+        if (!el || el.dataset.__zaswixClickGuard) continue;
+        const tag = el.tagName;
+        const style = window.getComputedStyle(el);
+        if (!style) continue;
+        if (style.position !== "fixed" && style.position !== "absolute") continue;
+        const z = parseInt(style.zIndex || "0", 10);
+        if (!Number.isFinite(z) || z < 999) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width < vw * 0.65 || rect.height < vh * 0.65) continue;
+        if (el.querySelector("video, audio, input, button, select, textarea")) continue;
+        const txt = (el.textContent || "").trim();
+        if (txt.length > 16) continue;
+        const bg = (style.backgroundColor || "").trim().toLowerCase();
+        const isTransparent =
+          bg === "transparent" ||
+          bg === "rgba(0, 0, 0, 0)" ||
+          parseFloat(style.opacity || "1") <= 0.05;
+        if (isTransparent || (tag === "A" && el.getAttribute("target") === "_blank")) {
+          el.dataset.__zaswixClickGuard = "1";
+          el.style.pointerEvents = "none";
+        }
+      }
+    } catch (_) {}
+  }
+
   function startObservers() {
     const root = document.documentElement || document;
     if (root) {
       scanSubtree(document);
+      neutralizeClickjackOverlays();
       try {
         mutationObserver.observe(root, {
           childList: true,
@@ -357,6 +393,7 @@
     setTimeout(() => {
       try {
         scanSubtree(document);
+        neutralizeClickjackOverlays();
       } catch (_) {}
     }, 350);
   };

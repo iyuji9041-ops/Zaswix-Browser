@@ -1,12 +1,16 @@
 package com.zaswix.browser
 
+import android.Manifest
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,6 +21,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import com.zaswix.browser.engine.ExtensionUpdateWorker
 import com.zaswix.browser.ui.BrowserScreen
@@ -30,6 +35,12 @@ import com.zaswix.browser.util.WebAppShortcutHelper
 class MainActivity : FragmentActivity() {
 
     private val viewModel: BrowserViewModel by viewModels()
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { _ ->
+        // Foreground download notifications immediately start working once granted.
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -62,6 +73,7 @@ class MainActivity : FragmentActivity() {
                 // Defer GeckoRuntime, saved logins, and history loading until after frame 1 renders.
                 withFrameNanos { }
                 viewModel.onFirstFrameRendered()
+                requestNotificationPermissionIfNeeded()
             }
             ZaswixBrowserTheme {
                 var showLaunchSplash by rememberSaveable { mutableStateOf(!launchedFromExternalLink) }
@@ -104,5 +116,20 @@ class MainActivity : FragmentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         viewModel.handleIncomingIntent(intent)
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) return
+
+        val prefs = getSharedPreferences("zaswix_permissions", Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("asked_post_notifications", false)) {
+            prefs.edit().putBoolean("asked_post_notifications", true).apply()
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 }

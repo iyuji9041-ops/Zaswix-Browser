@@ -505,4 +505,8 @@
     <string name="detected_media_audio_tracks_single">Audio Language</string>
     <string name="detected_media_audio_tracks_all">All</string>
     <string name="detected_media_audio_tracks_hint">Dubbed tracks available — pick multiple to merge into 1 video</string>
+    <string name="settings_adblock_title">Built-in Ad &amp; Popup Blocker</string>
+    <string name="settings_adblock_desc">Block ad scripts, popunders, and malicious redirects across websites</string>
+    <string name="settings_same_tab_links_title">Open links in same tab</string>
+    <string name="settings_same_tab_links_desc">Load new-window links inside the active tab instead of spawning extra tabs</string>
 </resources>

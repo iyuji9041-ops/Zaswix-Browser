@@ -300,6 +300,7 @@ class DownloadForegroundService : Service() {
                         userAgent = currentRecord.userAgent,
                         cookie = cookieHeader,
                         referer = currentRecord.referer,
+                        audioPlaylistUrl = currentRecord.hlsAudioUrl,
                         onProgress = { downloadedBytes, estimatedTotal ->
                             val now = System.currentTimeMillis()
                             if (now - lastUiEmitMs >= UI_EMIT_INTERVAL_MS) {

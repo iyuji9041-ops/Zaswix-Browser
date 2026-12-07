@@ -236,6 +236,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         onMediaPageTitleUpdated = { tabId, url, title ->
             mediaDetectionRepository.updateTitleForPage(tabId, url, title)
         },
+        adBlockerEnabledProvider = { preferencesFlow.value.adBlockerEnabled },
+        openLinksInSameTabProvider = { preferencesFlow.value.openLinksInSameTab },
     )
 
     private val extensionActionDelegate: ExtensionActionDelegate = ExtensionActionDelegate(
@@ -1309,6 +1311,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun setToolbarAtTop(atTop: Boolean) {
         viewModelScope.launch {
             preferencesStore.setToolbarAtTop(atTop)
+        }
+    }
+
+    fun setAdBlockerEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesStore.setAdBlockerEnabled(enabled)
+            tabManager.setAdBlockerEnabled(enabled)
+        }
+    }
+
+    fun setOpenLinksInSameTab(sameTab: Boolean) {
+        viewModelScope.launch {
+            preferencesStore.setOpenLinksInSameTab(sameTab)
         }
     }
 

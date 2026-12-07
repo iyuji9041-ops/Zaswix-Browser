@@ -270,4 +270,25 @@ class YtDlpMediaEngineTest {
         assertFalse(singleAudioResolved.useAudioMultistreams)
         assertTrue(singleAudioResolved.formatSelector.contains("140-1"))
     }
+
+    @Test
+    fun `detects subtitle 429 errors and sanitizes all-subtitles spam`() {
+        assertTrue(
+            YtDlpMediaEngine.looksLikeSubtitleDownloadError(
+                "ERROR: Unable to download video subtitles for 'ab-ar': HTTP Error 429: Too Many Requests",
+            ),
+        )
+        assertFalse(
+            YtDlpMediaEngine.looksLikeSubtitleDownloadError("Sign in to confirm you are not a bot"),
+        )
+
+        val sanitizedAll = YtDlpMediaEngine.sanitizeSubtitleLanguages("all")
+        assertFalse(sanitizedAll.equals("all", ignoreCase = true))
+        assertTrue(sanitizedAll.contains("-live_chat"))
+        assertTrue(sanitizedAll.contains("en.*"))
+
+        val hdSelector = YtDlpMediaEngine.videoSelectorForMaxHeight(720)
+        assertTrue(hdSelector.contains("vcodec^=avc1"))
+        assertTrue(hdSelector.contains("bestaudio[ext=m4a]"))
+    }
 }

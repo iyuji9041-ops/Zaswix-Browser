@@ -114,6 +114,8 @@ data class PrivacyPreferences(
     val textSizePercent: Int = 100,
     val firefoxUiEnabled: Boolean = false,
     val toolbarAtTop: Boolean = true,
+    val adBlockerEnabled: Boolean = true,
+    val openLinksInSameTab: Boolean = true,
     val homepageShortcutsEnabled: Boolean = true,
     val homepageProtectionBadgeEnabled: Boolean = true,
     val homepageShortcuts: List<HomepageShortcut> = BrowserPreferences.DEFAULT_HOMEPAGE_SHORTCUTS,
@@ -148,6 +150,8 @@ class BrowserPreferences(context: Context) {
         val TEXT_SIZE_PERCENT = androidx.datastore.preferences.core.intPreferencesKey("global_text_size_percent")
         val FIREFOX_UI_ENABLED = booleanPreferencesKey("firefox_ui_enabled")
         val TOOLBAR_AT_TOP = booleanPreferencesKey("toolbar_at_top")
+        val AD_BLOCKER_ENABLED = booleanPreferencesKey("ad_blocker_enabled")
+        val OPEN_LINKS_IN_SAME_TAB = booleanPreferencesKey("open_links_in_same_tab")
         val HOMEPAGE_SHORTCUTS_ENABLED = booleanPreferencesKey("homepage_shortcuts_enabled")
         val HOMEPAGE_PROTECTION_BADGE_ENABLED = booleanPreferencesKey("homepage_protection_badge_enabled")
         val HOMEPAGE_SHORTCUTS_JSON = stringPreferencesKey("homepage_shortcuts_json")
@@ -180,6 +184,8 @@ class BrowserPreferences(context: Context) {
             textSizePercent = (prefs[Keys.TEXT_SIZE_PERCENT] ?: 100).coerceIn(75, 200),
             firefoxUiEnabled = prefs[Keys.FIREFOX_UI_ENABLED] ?: false,
             toolbarAtTop = prefs[Keys.TOOLBAR_AT_TOP] ?: true,
+            adBlockerEnabled = prefs[Keys.AD_BLOCKER_ENABLED] ?: true,
+            openLinksInSameTab = prefs[Keys.OPEN_LINKS_IN_SAME_TAB] ?: true,
             homepageShortcutsEnabled = prefs[Keys.HOMEPAGE_SHORTCUTS_ENABLED] ?: true,
             homepageProtectionBadgeEnabled = prefs[Keys.HOMEPAGE_PROTECTION_BADGE_ENABLED] ?: true,
             homepageShortcuts = parseHomepageShortcuts(prefs[Keys.HOMEPAGE_SHORTCUTS_JSON]),
@@ -261,6 +267,18 @@ class BrowserPreferences(context: Context) {
     suspend fun setToolbarAtTop(atTop: Boolean) {
         dataStore.edit { prefs ->
             prefs[Keys.TOOLBAR_AT_TOP] = atTop
+        }
+    }
+
+    suspend fun setAdBlockerEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.AD_BLOCKER_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setOpenLinksInSameTab(sameTab: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.OPEN_LINKS_IN_SAME_TAB] = sameTab
         }
     }
 
@@ -363,6 +381,8 @@ class BrowserPreferences(context: Context) {
             prefs[Keys.TEXT_SIZE_PERCENT] = restored.textSizePercent.coerceIn(75, 200)
             prefs[Keys.FIREFOX_UI_ENABLED] = restored.firefoxUiEnabled
             prefs[Keys.TOOLBAR_AT_TOP] = restored.toolbarAtTop
+            prefs[Keys.AD_BLOCKER_ENABLED] = restored.adBlockerEnabled
+            prefs[Keys.OPEN_LINKS_IN_SAME_TAB] = restored.openLinksInSameTab
             val currentSiteMap = parseSiteSettingsMap(prefs[Keys.SITE_SETTINGS_JSON]).toMutableMap()
             restored.siteSettingsByHost.forEach { (host, settings) ->
                 val cleanHost = normalizeSiteHost(host)

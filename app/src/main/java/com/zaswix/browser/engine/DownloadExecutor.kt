@@ -512,6 +512,9 @@ object DownloadExecutor {
 
             if (resolvedType == com.zaswix.browser.data.DetectedMediaType.HLS) {
                 val hlsFileName = resolveDetectedMediaFileName(media.title, resolvedUrl, "video/mp4")
+                val hlsAudioUrl = selectedVariant?.audioUrl
+                    ?.takeIf { it.isNotBlank() }
+                    ?: media.hlsVariants.firstOrNull { it.url == resolvedUrl }?.audioUrl.orEmpty()
                 if (media.isPrivate) {
                     return@runCatching withContext(Dispatchers.IO) {
                         val downloadId = UUID.randomUUID().toString()
@@ -523,6 +526,7 @@ object DownloadExecutor {
                             mimeType = "video/mp4",
                             status = DownloadStatus.DOWNLOADING,
                             isPrivate = true,
+                            hlsAudioUrl = hlsAudioUrl,
                         )
                         onPrivateProgress(record)
                         try {
@@ -532,6 +536,7 @@ object DownloadExecutor {
                                 userAgent = media.userAgent,
                                 cookie = cookie,
                                 referer = media.referer,
+                                audioPlaylistUrl = hlsAudioUrl,
                                 onProgress = { done, estTotal ->
                                     record = record.copy(
                                         bytesDownloaded = done,
@@ -587,6 +592,7 @@ object DownloadExecutor {
                     isPrivate = false,
                     relativeSubdir = DETECTED_MEDIA_SUBDIR,
                     streamType = "hls",
+                    hlsAudioUrl = hlsAudioUrl,
                 )
                 repository.upsertDownload(record, persistImmediately = true)
                 DownloadForegroundService.startOrResume(

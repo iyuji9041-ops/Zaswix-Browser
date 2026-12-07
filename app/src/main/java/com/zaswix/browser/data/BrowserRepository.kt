@@ -71,6 +71,7 @@ data class DownloadRecord(
     val downloadSections: String = "",
     val forceKeyframesAtCuts: Boolean = false,
     val audioTrackSelectors: List<String> = emptyList(),
+    val hlsAudioUrl: String = "",
 )
 
 /**
@@ -387,6 +388,7 @@ class BrowserRepository internal constructor(
                                 }
                             }
                         },
+                        hlsAudioUrl = obj.optString("hlsAudioUrl"),
                     ),
                 )
             }
@@ -425,7 +427,8 @@ class BrowserRepository internal constructor(
                     .put("embedThumbnail", item.embedThumbnail)
                     .put("downloadSections", item.downloadSections)
                     .put("forceKeyframesAtCuts", item.forceKeyframesAtCuts)
-                    .put("audioTrackSelectors", JSONArray(item.audioTrackSelectors)),
+                    .put("audioTrackSelectors", JSONArray(item.audioTrackSelectors))
+                    .put("hlsAudioUrl", item.hlsAudioUrl),
             )
         }
         writeJsonArray(downloadsFile, array)

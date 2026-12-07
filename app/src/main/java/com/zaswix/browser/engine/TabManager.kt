@@ -119,6 +119,8 @@ class TabManager(
     private val onMediaPlaybackStarted: (tabId: String) -> Unit = {},
     private val onTabMediaCleared: (tabId: String) -> Unit = {},
     private val onMediaPageTitleUpdated: (tabId: String, url: String, title: String) -> Unit = { _, _, _ -> },
+    private val adBlockerEnabledProvider: () -> Boolean = { true },
+    private val openLinksInSameTabProvider: () -> Boolean = { true },
 ) {
     private val tabStore = TabStore(appContext)
     private val _state = MutableStateFlow(TabsState())
@@ -126,14 +128,20 @@ class TabManager(
 
     private var currentSession: GeckoSession? = null
     private var currentSessionTabId: String? = null
+    // Warm session pool keeps up to MAX_WARM_SESSIONS recently visited tabs alive in memory
+    // so tab switches and back-navigation feel instant without closing/reopening GeckoSession.
+    private val warmSessions = LinkedHashMap<String, GeckoSession>(4, 0.75f, true)
     private var activeMediaSessionDelegate: BrowserMediaSessionDelegate? = null
     private var builtInPageToolsExtension: WebExtension? = null
     private var builtInMediaExtension: WebExtension? = null
     private var activePageToolsPort: WebExtension.Port? = null
     private val pageToolsPortsByTab = ConcurrentHashMap<String, WebExtension.Port>()
     private var cookieBridgePort: WebExtension.Port? = null
+    private var mediaBgPort: WebExtension.Port? = null
     private val pendingCookieRequests = ConcurrentHashMap<String, (String) -> Unit>()
     private val cachedSessionUserAgents = ConcurrentHashMap<String, String>()
+    private var lastAppliedEtpLevel: Int = -1
+    private var lastAppliedFontSizePercent: Int = -1
     private var darkReaderEnabled: Boolean = false
     @Volatile
     var isActiveTabScrolledToTop: Boolean = true
@@ -246,6 +254,7 @@ class TabManager(
             { extension ->
                 if (extension != null) {
                     builtInMediaExtension = extension
+                    attachMediaBgMessageDelegate(extension)
                     val session = currentSession
                     val tabId = currentSessionTabId
                     if (session != null && tabId != null) {
@@ -257,6 +266,84 @@ class TabManager(
                 // Built-in extension unavailable in non-asset test contexts
             },
         )
+    }
+
+    fun setAdBlockerEnabled(enabled: Boolean) {
+        val port = mediaBgPort ?: return
+        val payload = JSONObject()
+            .put("type", "SET_ADBLOCK")
+            .put("enabled", enabled)
+        runCatching { port.postMessage(payload) }
+    }
+
+    private fun attachMediaBgMessageDelegate(extension: WebExtension) {
+        extension.setMessageDelegate(
+            object : WebExtension.MessageDelegate {
+                override fun onConnect(port: WebExtension.Port) {
+                    mediaBgPort = port
+                    runCatching {
+                        port.postMessage(
+                            JSONObject()
+                                .put("type", "SET_ADBLOCK")
+                                .put("enabled", adBlockerEnabledProvider()),
+                        )
+                    }
+                    port.setDelegate(object : WebExtension.PortDelegate {
+                        override fun onPortMessage(message: Any, port: WebExtension.Port) {
+                            val json = message as? JSONObject ?: return
+                            if (json.optString("type") != "network_media") return
+                            val mediaUrl = json.optString("url").trim()
+                            if (mediaUrl.isEmpty()) return
+                            val isPrivate = json.optBoolean("isPrivate", false)
+                            val pageUrl = json.optString("pageUrl").trim()
+                            val frameUrl = json.optString("frameUrl").trim()
+                            val tab = resolveTabForNetworkMedia(pageUrl = pageUrl, isPrivate = isPrivate) ?: return
+                            onMediaDetected(
+                                RawDetectedMedia(
+                                    tabId = tab.id,
+                                    isPrivate = tab.isPrivate,
+                                    url = mediaUrl,
+                                    kind = json.optString("kind", "video"),
+                                    title = json.optString("title").ifBlank { tab.title },
+                                    poster = "",
+                                    pageUrl = pageUrl.ifBlank { tab.url },
+                                    frameUrl = frameUrl.ifBlank { pageUrl.ifBlank { tab.url } },
+                                    durationSeconds = -1.0,
+                                    drm = false,
+                                    playbackStarted = false,
+                                    userAgent = cachedSessionUserAgents[tab.id].orEmpty(),
+                                ),
+                            )
+                        }
+
+                        override fun onDisconnect(port: WebExtension.Port) {
+                            if (mediaBgPort === port) {
+                                mediaBgPort = null
+                            }
+                        }
+                    })
+                }
+            },
+            MEDIA_BG_APP_NAME,
+        )
+    }
+
+    private fun resolveTabForNetworkMedia(
+        pageUrl: String,
+        isPrivate: Boolean,
+    ): BrowserTab? {
+        val currentState = _state.value
+        val active = currentState.activeTab
+        if (active != null && !active.isBlank && active.isPrivate == isPrivate) {
+            if (pageUrl.isBlank() || active.url == pageUrl ||
+                AdBlockPolicy.isSameSite(AdBlockPolicy.extractHost(active.url), AdBlockPolicy.extractHost(pageUrl))
+            ) {
+                return active
+            }
+        }
+        return currentState.tabs.firstOrNull { tab ->
+            !tab.isBlank && tab.isPrivate == isPrivate && (tab.url == pageUrl || tab.id == currentState.activeTabId)
+        } ?: active?.takeIf { !it.isBlank && it.isPrivate == isPrivate }
     }
 
     private fun attachCookieBridgeMessageDelegate(extension: WebExtension) {
@@ -389,23 +476,9 @@ class TabManager(
         val activeDesktop = activeTab?.isDesktopMode ?: false
         val activePrivate = activeTab?.isPrivate ?: false
 
-        val previousSession = currentSession
-        val previousTabId = currentSessionTabId
-        closeCurrentSession(detachOnly = true)
-        if (previousTabId != null) {
-            updateTab(previousTabId) { tab ->
-                tab.copy(isHibernated = true, isLoading = false, progress = 0)
-            }
-        }
-        if (previousSession != null && previousSession.isOpen) {
-            Handler(Looper.getMainLooper()).post {
-                runCatching {
-                    if (previousSession.isOpen) {
-                        previousSession.close()
-                    }
-                }
-            }
-        }
+        // Keep previous session warm rather than tearing it down while Gecko opens nextSession,
+        // preventing a race where an interrupted popup/redirect leaves the viewport frozen.
+        hibernateCurrentSession()
 
         val resolvedUri = uri.ifBlank { OmniboxInputParser.BLANK_URL }
         val newTab = BrowserTab(
@@ -449,6 +522,7 @@ class TabManager(
         }
         currentSession = nextSession
         currentSessionTabId = newTab.id
+        warmSessions[newTab.id] = nextSession
 
         _state.update { current ->
             current.copy(
@@ -460,10 +534,11 @@ class TabManager(
             )
         }
 
-        // Bind session-level extension action delegates right after Gecko opens the returned session
+        // Bind session-level extension action delegates right after Gecko opens the returned session.
         Handler(Looper.getMainLooper()).post {
             if (currentSession === nextSession && nextSession.isOpen) {
                 onSessionAttached(nextSession)
+                _state.update { it.copy(activeSession = nextSession) }
             }
         }
         if (!activePrivate) {
@@ -637,7 +712,9 @@ class TabManager(
         val closedLastPrivateTab = currentState.tabs.any { it.isPrivate } && remaining.none { it.isPrivate }
 
         if (wasActive) {
-            closeCurrentSession(detachOnly = false)
+            closeCurrentSession(detachOnly = false, tabIdToClose = tabId)
+        } else {
+            evictWarmSession(tabId)
         }
 
         if (remaining.isEmpty()) {
@@ -848,7 +925,10 @@ class TabManager(
             } else {
                 ContentBlocking.EtpLevel.STRICT
             }
-            runtime.settings.contentBlocking.setEnhancedTrackingProtectionLevel(etpLevel)
+            if (lastAppliedEtpLevel != etpLevel) {
+                lastAppliedEtpLevel = etpLevel
+                runtime.settings.contentBlocking.setEnhancedTrackingProtectionLevel(etpLevel)
+            }
         }
         val desktopOverride = siteSettings.desktopMode
         if (desktopOverride != null) {
@@ -865,7 +945,10 @@ class TabManager(
             updateTab(tabId) { it.copy(isDesktopMode = desktopOverride) }
         }
         val effectivePercent = siteSettings.textSizePercent ?: globalTextSizeProvider()
-        GeckoRuntimeProvider.updateFontSizePercent(effectivePercent)
+        if (lastAppliedFontSizePercent != effectivePercent) {
+            lastAppliedFontSizePercent = effectivePercent
+            GeckoRuntimeProvider.updateFontSizePercent(effectivePercent)
+        }
     }
 
     fun goBack(): Boolean {
@@ -1013,7 +1096,8 @@ class TabManager(
             _state.value.tabs.forEach { onTabMediaCleared(it.id) }
             promptDelegate.dismissAll()
             permissionDelegate.rejectAllPending()
-            closeCurrentSession(detachOnly = false)
+            closeCurrentSession(detachOnly = false, tabIdToClose = currentSessionTabId)
+            closeAllWarmSessions()
             _state.update {
                 TabsState(
                     tabs = emptyList(),
@@ -1069,8 +1153,17 @@ class TabManager(
             level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
                 level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> 0
             level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
-                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> 2
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> 1
             else -> return
+        }
+        val retainedWarmIds = _state.value.tabs
+            .filter { it.id == currentSessionTabId || warmSessions.containsKey(it.id) }
+            .sortedByDescending { it.lastActiveAt }
+            .take((keepBackgroundCount + 1).coerceAtLeast(1))
+            .map { it.id }
+            .toHashSet()
+        warmSessions.keys.filter { it != currentSessionTabId && it !in retainedWarmIds }.forEach { staleId ->
+            evictWarmSession(staleId)
         }
         _state.update { current ->
             val trimmed = evictLruSessionStates(
@@ -1086,6 +1179,7 @@ class TabManager(
         promptDelegate.dismissAll()
         permissionDelegate.rejectAllPending()
         hibernateCurrentSession()
+        closeAllWarmSessions()
         val snapshot = _state.value
         tabStore.save(
             tabs = snapshot.tabs,
@@ -1106,7 +1200,17 @@ class TabManager(
 
     private fun hibernateCurrentSession() {
         val tabId = currentSessionTabId
-        closeCurrentSession(detachOnly = false)
+        val session = currentSession
+        if (session != null && tabId != null && session.isOpen) {
+            warmSessions[tabId] = session
+            closeCurrentSession(detachOnly = true, tabIdToClose = null)
+            trimWarmSessionsToLimit(excludeTabId = tabId)
+            updateTab(tabId) { tab ->
+                tab.copy(isHibernated = true, isLoading = false, progress = 0)
+            }
+            return
+        }
+        closeCurrentSession(detachOnly = false, tabIdToClose = tabId)
         if (tabId != null) {
             updateTab(tabId) { tab ->
                 tab.copy(isHibernated = true, isLoading = false, progress = 0)
@@ -1114,7 +1218,10 @@ class TabManager(
         }
     }
 
-    private fun closeCurrentSession(detachOnly: Boolean) {
+    private fun closeCurrentSession(
+        detachOnly: Boolean,
+        tabIdToClose: String? = currentSessionTabId,
+    ) {
         val session = currentSession ?: return
         activePageToolsPort = null
         isActiveTabScrolledToTop = true
@@ -1122,6 +1229,21 @@ class TabManager(
         activeMediaSessionDelegate = null
         onSessionDetached(session)
 
+        if (!detachOnly) {
+            clearSessionDelegates(session)
+            if (tabIdToClose != null) {
+                warmSessions.remove(tabIdToClose)
+            }
+            if (session.isOpen) {
+                runCatching { session.close() }
+            }
+        }
+        currentSession = null
+        currentSessionTabId = null
+        _state.update { it.copy(activeSession = null, isFullScreen = false) }
+    }
+
+    private fun clearSessionDelegates(session: GeckoSession) {
         session.navigationDelegate = null
         session.progressDelegate = null
         session.contentDelegate = null
@@ -1130,17 +1252,46 @@ class TabManager(
         session.mediaSessionDelegate = null
         session.historyDelegate = null
         session.scrollDelegate = null
+    }
 
-        if (!detachOnly && session.isOpen) {
-            session.close()
+    private fun evictWarmSession(tabId: String) {
+        val session = warmSessions.remove(tabId) ?: return
+        if (session === currentSession) return
+        onSessionDetached(session)
+        clearSessionDelegates(session)
+        if (session.isOpen) {
+            runCatching { session.close() }
         }
-        currentSession = null
-        currentSessionTabId = null
-        _state.update { it.copy(activeSession = null, isFullScreen = false) }
+    }
+
+    private fun trimWarmSessionsToLimit(excludeTabId: String?) {
+        while (warmSessions.size > MAX_WARM_SESSIONS) {
+            val oldestKey = warmSessions.keys.firstOrNull { it != excludeTabId && it != currentSessionTabId }
+                ?: break
+            evictWarmSession(oldestKey)
+        }
+    }
+
+    private fun closeAllWarmSessions() {
+        val keys = warmSessions.keys.toList()
+        keys.forEach { key ->
+            evictWarmSession(key)
+        }
     }
 
     private fun openSessionForTab(tab: BrowserTab, restoreFromState: Boolean): GeckoSession {
         val siteSettings = if (!tab.isBlank) siteSettingsProvider(tab.url) else SiteSettings()
+        val cachedWarm = warmSessions[tab.id]
+        if (cachedWarm != null && cachedWarm.isOpen) {
+            activePageToolsPort = pageToolsPortsByTab[tab.id]
+            currentSession = cachedWarm
+            currentSessionTabId = tab.id
+            onSessionAttached(cachedWarm)
+            applyResolvedSiteSettings(cachedWarm, tab.id, siteSettings)
+            return cachedWarm
+        }
+        warmSessions.remove(tab.id)
+
         val effectiveDesktop = siteSettings.desktopMode ?: tab.isDesktopMode
         val settings = GeckoSessionSettings.Builder()
             .usePrivateMode(tab.isPrivate)
@@ -1170,15 +1321,19 @@ class TabManager(
         builtInMediaExtension?.let { ext ->
             attachMediaDetectorMessageDelegate(session, ext, tab.id)
         }
-        GeckoRuntimeProvider.updateFontSizePercent(
-            siteSettings.textSizePercent ?: globalTextSizeProvider(),
-        )
+        val effectivePercent = siteSettings.textSizePercent ?: globalTextSizeProvider()
+        if (lastAppliedFontSizePercent != effectivePercent) {
+            lastAppliedFontSizePercent = effectivePercent
+            GeckoRuntimeProvider.updateFontSizePercent(effectivePercent)
+        }
         session.open(runtime)
         session.userAgent.accept({ ua ->
             if (!ua.isNullOrBlank()) {
                 cachedSessionUserAgents[tab.id] = ua
             }
         }, {})
+        warmSessions[tab.id] = session
+        trimWarmSessionsToLimit(excludeTabId = tab.id)
         currentSession = session
         currentSessionTabId = tab.id
         onSessionAttached(session)
@@ -1429,7 +1584,37 @@ class TabManager(
                     onAmoExtensionInstallRequested(request.uri)
                     return GeckoResult.fromValue(AllowOrDeny.DENY)
                 }
-                if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW) {
+                val currentHostUrl = _state.value.tabs.firstOrNull { it.id == tabId }?.url.orEmpty()
+                val isNewWindow = request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW
+                if (adBlockerEnabledProvider() &&
+                    AdBlockPolicy.shouldBlockNavigation(
+                        targetUrl = request.uri,
+                        currentPageUrl = currentHostUrl,
+                        isNewWindow = isNewWindow,
+                    )
+                ) {
+                    lastNewWindowGestureUri = null
+                    lastNewWindowGestureAtMs = 0L
+                    return GeckoResult.fromValue(AllowOrDeny.DENY)
+                }
+                if (isNewWindow) {
+                    if (request.hasUserGesture &&
+                        openLinksInSameTabProvider() &&
+                        (request.uri.startsWith("http://", ignoreCase = true) ||
+                            request.uri.startsWith("https://", ignoreCase = true))
+                    ) {
+                        // Load target="_blank" links in the active tab cleanly without spawning extra tabs
+                        // or tearing down the live GeckoSession.
+                        lastNewWindowGestureUri = null
+                        lastNewWindowGestureAtMs = 0L
+                        Handler(Looper.getMainLooper()).post {
+                            if (session.isOpen) {
+                                applySiteSettingsToSession(session, tabId, request.uri)
+                                session.loadUri(request.uri)
+                            }
+                        }
+                        return GeckoResult.fromValue(AllowOrDeny.DENY)
+                    }
                     if (request.hasUserGesture) {
                         lastNewWindowGestureUri = request.uri
                         lastNewWindowGestureAtMs = System.currentTimeMillis()
@@ -1447,6 +1632,19 @@ class TabManager(
                 session: GeckoSession,
                 uri: String,
             ): GeckoResult<GeckoSession> {
+                val currentHostUrl = _state.value.tabs.firstOrNull { it.id == tabId }?.url.orEmpty()
+                if (adBlockerEnabledProvider() &&
+                    AdBlockPolicy.shouldBlockNavigation(
+                        targetUrl = uri,
+                        currentPageUrl = currentHostUrl,
+                        isNewWindow = true,
+                    )
+                ) {
+                    lastNewWindowGestureUri = null
+                    lastNewWindowGestureAtMs = 0L
+                    promptDelegate.notifyBlockedPopup(uri)
+                    return GeckoResult.fromValue(null)
+                }
                 // Block unsolicited popups by default when onNewSession fires without a recent
                 // user-gesture TARGET_WINDOW_NEW navigation, unless the current host allows popups.
                 val now = System.currentTimeMillis()
@@ -1457,11 +1655,22 @@ class TabManager(
                 lastNewWindowGestureUri = null
                 lastNewWindowGestureAtMs = 0L
 
-                val currentHostUrl = _state.value.tabs.firstOrNull { it.id == tabId }?.url.orEmpty()
                 val popupsAllowed = siteSettingsProvider(currentHostUrl).popups == SitePermissionSetting.ALLOW
 
                 if (!hasRecentUserGesture && !popupsAllowed) {
                     promptDelegate.notifyBlockedPopup(uri)
+                    return GeckoResult.fromValue(null)
+                }
+                if (openLinksInSameTabProvider() &&
+                    (uri.startsWith("http://", ignoreCase = true) ||
+                        uri.startsWith("https://", ignoreCase = true))
+                ) {
+                    Handler(Looper.getMainLooper()).post {
+                        if (session.isOpen) {
+                            applySiteSettingsToSession(session, tabId, uri)
+                            session.loadUri(uri)
+                        }
+                    }
                     return GeckoResult.fromValue(null)
                 }
                 return openNewTabForExternalSession(uri)
@@ -1500,6 +1709,13 @@ class TabManager(
                 }
                 if (currentSession === session && session.isOpen) {
                     onSessionAttached(session)
+                    _state.update { stateNow ->
+                        if (stateNow.activeTabId == tabId && stateNow.activeSession !== session) {
+                            stateNow.copy(activeSession = session)
+                        } else {
+                            stateNow
+                        }
+                    }
                 }
             }
 
@@ -1609,7 +1825,9 @@ class TabManager(
             "resource://android/assets/extensions/zaswix-media/"
         private const val NATIVE_APP_NAME = "zaswix_page_tools"
         private const val MEDIA_NATIVE_APP_NAME = "zaswix_media"
+        private const val MEDIA_BG_APP_NAME = "zaswix_media_bg"
         private const val COOKIE_BRIDGE_APP_NAME = "zaswix_cookies"
+        private const val MAX_WARM_SESSIONS = 3
 
         /**
          * Ensures that whenever a tab belonging to a collapsed group becomes active,

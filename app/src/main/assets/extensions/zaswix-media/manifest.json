@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
-  "name": "Zaswix Media Detector",
-  "version": "1.0.0",
-  "description": "Internal media element and stream detector for Zaswix Browser.",
+  "name": "Zaswix Media & AdGuard",
+  "version": "1.1.0",
+  "description": "Internal media stream sniffer and ad/popup blocker for Zaswix Browser.",
   "incognito": "spanning",
   "browser_specific_settings": {
     "gecko": {
@@ -13,8 +13,14 @@
     "geckoViewAddons",
     "nativeMessaging",
     "nativeMessagingFromContent",
+    "tabs",
+    "webRequest",
+    "webRequestBlocking",
     "<all_urls>"
   ],
+  "background": {
+    "scripts": ["background.js"]
+  },
   "content_scripts": [
     {
       "matches": ["<all_urls>"],

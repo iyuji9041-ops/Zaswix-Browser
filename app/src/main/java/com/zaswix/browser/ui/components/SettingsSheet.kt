@@ -77,6 +77,8 @@ fun SettingsSheet(
     onChangeGlobalTextSizePercent: (Int) -> Unit = {},
     onToggleFirefoxUi: (Boolean) -> Unit = {},
     onToggleToolbarAtTop: (Boolean) -> Unit = {},
+    onToggleAdBlocker: (Boolean) -> Unit = {},
+    onToggleOpenLinksInSameTab: (Boolean) -> Unit = {},
     onToggleMediaDownloadButton: (Boolean) -> Unit = {},
     onToggleMediaAfterPlayback: (Boolean) -> Unit = {},
     onSelectAutoplayPolicy: (AutoplayPolicy) -> Unit = {},
@@ -319,6 +321,17 @@ fun SettingsSheet(
                             thickness = 0.5.dp,
                         )
                         PrivacySwitchRow(
+                            title = stringResource(R.string.settings_adblock_title),
+                            subtitle = stringResource(R.string.settings_adblock_desc),
+                            checked = preferences.adBlockerEnabled,
+                            onCheckedChange = onToggleAdBlocker,
+                            testTag = "settings_adblock_switch",
+                        )
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            thickness = 0.5.dp,
+                        )
+                        PrivacySwitchRow(
                             title = stringResource(R.string.settings_https_only_title),
                             subtitle = stringResource(R.string.settings_https_only_desc),
                             checked = preferences.httpsOnlyEnabled,
@@ -500,6 +513,17 @@ fun SettingsSheet(
                             checked = preferences.toolbarAtTop,
                             onCheckedChange = onToggleToolbarAtTop,
                             testTag = "settings_toolbar_at_top_switch",
+                        )
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            thickness = 0.5.dp,
+                        )
+                        PrivacySwitchRow(
+                            title = stringResource(R.string.settings_same_tab_links_title),
+                            subtitle = stringResource(R.string.settings_same_tab_links_desc),
+                            checked = preferences.openLinksInSameTab,
+                            onCheckedChange = onToggleOpenLinksInSameTab,
+                            testTag = "settings_same_tab_links_switch",
                         )
                         HorizontalDivider(
                             color = MaterialTheme.colorScheme.outlineVariant,
