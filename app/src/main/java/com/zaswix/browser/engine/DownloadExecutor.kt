@@ -47,12 +47,26 @@ object DownloadExecutor {
     private const val DETECTED_MEDIA_SUBDIR = "Zaswix"
     private const val PROGRESS_EMIT_INTERVAL_MS = 120L
 
+    fun resolveSuggestedFileName(response: WebResponse): String {
+        val url = response.uri
+        val headers = response.headers
+        val contentDisposition = headerIgnoreCase(headers, "Content-Disposition")
+        val contentTypeHeader = headerIgnoreCase(headers, "Content-Type")
+        val mimeType = contentTypeHeader
+            ?.substringBefore(";")
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: guessMimeTypeFromUrl(url)
+        return resolveFileName(url, contentDisposition, mimeType)
+    }
+
     suspend fun enqueueExternalResponse(
         context: Context,
         session: GeckoSession,
         response: WebResponse,
         repository: BrowserRepository,
         cookieProvider: suspend (url: String, isPrivate: Boolean) -> String?,
+        savePrivately: Boolean = session.settings.usePrivateMode,
         onPrivateProgress: (DownloadRecord) -> Unit = {},
     ): Result<DownloadRecord> {
         val url = response.uri
@@ -69,10 +83,9 @@ object DownloadExecutor {
 
         val fileName = resolveFileName(url, contentDisposition, mimeType)
 
-        // Private sessions must never hand off URLs, filenames, or cookies to Android's system
-        // DownloadManager (which posts system notifications and writes to public Downloads).
-        // Stream Gecko's in-process response body directly into app-private storage instead.
-        if (session.settings.usePrivateMode) {
+        // Private storage streams Gecko's in-process response body directly into app-private
+        // filesDir/private_downloads with zero notifications, zero MediaStore, and zero history.
+        if (savePrivately) {
             return streamWebResponseBody(
                 context = context,
                 response = response,
@@ -97,7 +110,7 @@ object DownloadExecutor {
 
             val userAgent = resolveSessionUserAgent(session)
                 ?: headerIgnoreCase(headers, "User-Agent").orEmpty()
-            val runtimeCookie = cookieProvider(url, false)
+            val runtimeCookie = cookieProvider(url, session.settings.usePrivateMode)
                 ?.takeIf { it.isNotBlank() }
                 ?: headerIgnoreCase(headers, "Cookie")?.takeIf { it.isNotBlank() }
             val referer = headerIgnoreCase(headers, "Referer")?.takeIf { it.isNotBlank() }.orEmpty()
@@ -163,6 +176,75 @@ object DownloadExecutor {
             if (target.exists() && target.canonicalPath.startsWith(privateDir.canonicalPath)) {
                 target.delete()
             }
+        }
+    }
+
+    /**
+     * Copies a completed private download from app-private storage into public MediaStore Downloads
+     * (so it appears in Gallery / Video Player / Files), persists a normal DownloadRecord, and
+     * removes the temporary private file to avoid duplicate disk usage.
+     */
+    suspend fun savePrivateDownloadToPublicDownloads(
+        context: Context,
+        record: DownloadRecord,
+        repository: BrowserRepository,
+    ): Result<DownloadRecord> = withContext(Dispatchers.IO) {
+        runCatching {
+            val appContext = context.applicationContext
+            val privateDir = File(appContext.filesDir, PRIVATE_DOWNLOADS_DIR)
+            val safeName = File(record.fileName).name.ifBlank { "download" }
+            val privateFile = File(privateDir, safeName)
+            val canReadFile = privateFile.exists() &&
+                privateFile.canonicalPath.startsWith(privateDir.canonicalPath)
+            val sourceStream = when {
+                canReadFile -> privateFile.inputStream()
+                record.contentUri.isNotBlank() -> appContext.contentResolver.openInputStream(Uri.parse(record.contentUri))
+                else -> null
+            } ?: error("Private download file no longer exists")
+
+            val mimeType = record.mimeType.ifBlank { guessMimeTypeFromUrl(safeName) }
+            val (destUri, destStream) = openDestinationStream(appContext, safeName, mimeType)
+            var copied = 0L
+            try {
+                sourceStream.use { input ->
+                    destStream.use { output ->
+                        val buffer = ByteArray(32 * 1024)
+                        while (true) {
+                            ensureActive()
+                            val n = input.read(buffer)
+                            if (n == -1) break
+                            output.write(buffer, 0, n)
+                            copied += n
+                        }
+                        output.flush()
+                    }
+                }
+            } catch (e: Throwable) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && destUri.scheme == "content") {
+                    runCatching { appContext.contentResolver.delete(destUri, null, null) }
+                }
+                throw e
+            }
+
+            finalizeMediaStoreEntry(appContext, destUri)
+
+            val publicRecord = DownloadRecord(
+                id = UUID.randomUUID().toString(),
+                fileName = safeName,
+                url = record.url,
+                mimeType = mimeType,
+                contentUri = destUri.toString(),
+                bytesDownloaded = copied,
+                totalBytes = copied,
+                status = DownloadStatus.COMPLETED,
+                isPrivate = false,
+                streamType = record.streamType,
+            )
+            repository.upsertDownload(publicRecord, persistImmediately = true)
+            if (canReadFile) {
+                runCatching { privateFile.delete() }
+            }
+            publicRecord
         }
     }
 
@@ -330,6 +412,7 @@ object DownloadExecutor {
         cookie: String? = null,
         selectedVariant: com.zaswix.browser.data.HlsVariant? = null,
         ytDlpOptions: YtDlpDownloadOptions = YtDlpDownloadOptions(),
+        savePrivately: Boolean = media.isPrivate,
         onPrivateProgress: (DownloadRecord) -> Unit = {},
     ): Result<String> {
         return runCatching {
@@ -362,7 +445,7 @@ object DownloadExecutor {
                 } else {
                     variantBytes
                 }
-                if (media.isPrivate) {
+                if (savePrivately) {
                     return@runCatching withContext(Dispatchers.IO) {
                         val downloadId = UUID.randomUUID().toString()
                         val workDir = File(context.filesDir, "$PRIVATE_DOWNLOADS_DIR/.ytdlp_$downloadId")
@@ -515,7 +598,7 @@ object DownloadExecutor {
                 val hlsAudioUrl = selectedVariant?.audioUrl
                     ?.takeIf { it.isNotBlank() }
                     ?: media.hlsVariants.firstOrNull { it.url == resolvedUrl }?.audioUrl.orEmpty()
-                if (media.isPrivate) {
+                if (savePrivately) {
                     return@runCatching withContext(Dispatchers.IO) {
                         val downloadId = UUID.randomUUID().toString()
                         val workDir = File(context.filesDir, "$PRIVATE_DOWNLOADS_DIR/.hls_$downloadId")
@@ -604,7 +687,7 @@ object DownloadExecutor {
             }
 
             val fileName = resolveDetectedMediaFileName(media.title, resolvedUrl, resolvedMime)
-            if (media.isPrivate) {
+            if (savePrivately) {
                 return@runCatching streamPrivateHttpFile(
                     context = context,
                     url = resolvedUrl,

@@ -13,6 +13,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,10 +38,12 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Snackbar
@@ -128,6 +131,7 @@ fun BrowserScreen(
     val detectedMediaByTab by viewModel.detectedMediaByTab.collectAsStateWithLifecycle()
     val playbackStartedTabs by viewModel.playbackStartedTabs.collectAsStateWithLifecycle()
     val pendingCrashReport by viewModel.pendingCrashReport.collectAsStateWithLifecycle()
+    val pendingIncognitoDownload by viewModel.pendingIncognitoDownload.collectAsStateWithLifecycle()
     val isUpdatingExtractor by viewModel.isUpdatingExtractor.collectAsStateWithLifecycle()
     val engineStatus by viewModel.engineStatus.collectAsStateWithLifecycle()
     val otaButtonLabel by viewModel.otaButtonLabel.collectAsStateWithLifecycle()
@@ -740,6 +744,7 @@ fun BrowserScreen(
                 onOpenSettings = { viewModel.openModal(ActiveModal.SETTINGS) },
                 onOpenDownload = { viewModel.openDownload(it) },
                 onShareDownload = { viewModel.shareDownload(it) },
+                onSaveToPublic = { viewModel.savePrivateDownloadToPublic(it) },
                 onPauseDownload = { viewModel.pauseDownload(it) },
                 onResumeDownload = { viewModel.resumeDownload(it) },
                 onCancelDownload = { viewModel.cancelDownload(it) },
@@ -968,6 +973,7 @@ fun BrowserScreen(
                 onToggleToolbarAtTop = { viewModel.setToolbarAtTop(it) },
                 onToggleAdBlocker = { viewModel.setAdBlockerEnabled(it) },
                 onToggleOpenLinksInSameTab = { viewModel.setOpenLinksInSameTab(it) },
+                onSelectIncognitoDownloadMode = { viewModel.setIncognitoDownloadMode(it) },
                 onToggleMediaDownloadButton = { viewModel.setMediaDownloadButtonEnabled(it) },
                 onToggleMediaAfterPlayback = { viewModel.setMediaButtonAfterPlaybackOnly(it) },
                 onSelectAutoplayPolicy = { viewModel.setAutoplayPolicy(it) },
@@ -1202,6 +1208,95 @@ fun BrowserScreen(
             popup = activeExtPopup,
             onDismiss = { viewModel.closeExtensionPopup() },
             onOpenOptions = { optionsUrl -> viewModel.openExtensionOptions(optionsUrl) },
+        )
+    }
+
+    // Incognito download destination choice dialog (Public Downloads vs Private session-only)
+    val incognitoDownloadReq = pendingIncognitoDownload
+    if (incognitoDownloadReq != null) {
+        var rememberChoice by remember(incognitoDownloadReq) { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissPendingIncognitoDownload() },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.VisibilityOff,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            },
+            title = {
+                Text(text = stringResource(R.string.incognito_download_dialog_title))
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = stringResource(
+                            R.string.incognito_download_dialog_file,
+                            incognitoDownloadReq.displayFileName,
+                        ),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                    )
+                    Text(
+                        text = stringResource(R.string.incognito_download_dialog_body),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { rememberChoice = !rememberChoice }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = rememberChoice,
+                            onCheckedChange = { rememberChoice = it },
+                        )
+                        Text(
+                            text = stringResource(R.string.incognito_download_dialog_remember),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            viewModel.resolvePendingIncognitoDownload(
+                                savePrivately = false,
+                                rememberChoice = rememberChoice,
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("incognito_download_public_btn"),
+                    ) {
+                        Text(text = stringResource(R.string.incognito_download_dialog_public))
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.resolvePendingIncognitoDownload(
+                                savePrivately = true,
+                                rememberChoice = rememberChoice,
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("incognito_download_private_btn"),
+                    ) {
+                        Text(text = stringResource(R.string.incognito_download_dialog_private))
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissPendingIncognitoDownload() }) {
+                    Text(text = stringResource(android.R.string.cancel))
+                }
+            },
         )
     }
 

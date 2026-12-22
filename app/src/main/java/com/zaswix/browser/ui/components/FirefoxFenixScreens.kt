@@ -61,6 +61,7 @@ import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
@@ -1195,6 +1196,7 @@ fun FenixDownloadsScreen(
     onOpenSettings: () -> Unit,
     onOpenDownload: (DownloadRecord) -> Unit,
     onShareDownload: (DownloadRecord) -> Unit,
+    onSaveToPublic: (DownloadRecord) -> Unit = {},
     onPauseDownload: (DownloadRecord) -> Unit,
     onResumeDownload: (DownloadRecord) -> Unit,
     onCancelDownload: (DownloadRecord) -> Unit,
@@ -1335,6 +1337,7 @@ fun FenixDownloadsScreen(
                             context = context,
                             onOpen = { onOpenDownload(record) },
                             onShare = { onShareDownload(record) },
+                            onSaveToPublic = { onSaveToPublic(record) },
                             onPause = { onPauseDownload(record) },
                             onResume = { onResumeDownload(record) },
                             onCancel = { onCancelDownload(record) },
@@ -1355,6 +1358,7 @@ private fun FenixDownloadRowCard(
     context: android.content.Context,
     onOpen: () -> Unit,
     onShare: () -> Unit,
+    onSaveToPublic: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onCancel: () -> Unit,
@@ -1452,6 +1456,19 @@ private fun FenixDownloadRowCard(
                             style = MaterialTheme.typography.labelSmall,
                             color = badgeColor,
                         )
+                        if (state.private) {
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = FenixAccentViolet.copy(alpha = 0.22f),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.fenix_downloads_private_badge),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = FenixAccentVioletSoft,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
                         if (engineTag != null) {
                             Surface(
                                 shape = RoundedCornerShape(4.dp),
@@ -1541,13 +1558,23 @@ private fun FenixDownloadRowCard(
                         }
                     }
                     DownloadState.Status.COMPLETED -> {
+                        if (state.private) {
+                            IconButton(
+                                onClick = onSaveToPublic,
+                                modifier = Modifier.testTag("save_public_download_${state.id}"),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.SaveAlt,
+                                    stringResource(R.string.cd_save_download_to_public),
+                                    tint = FenixAccentVioletSoft,
+                                )
+                            }
+                        }
                         IconButton(onClick = onOpen) {
                             Icon(Icons.Rounded.OpenInNew, stringResource(R.string.cd_open_download), tint = FenixTextPrimary)
                         }
-                        if (!state.private) {
-                            IconButton(onClick = onShare) {
-                                Icon(Icons.Rounded.Share, stringResource(R.string.cd_share_download), tint = FenixTextPrimary)
-                            }
+                        IconButton(onClick = onShare) {
+                            Icon(Icons.Rounded.Share, stringResource(R.string.cd_share_download), tint = FenixTextPrimary)
                         }
                         IconButton(onClick = onRemove) {
                             Icon(Icons.Rounded.DeleteOutline, stringResource(R.string.cd_delete_download), tint = FenixTextSecondary)

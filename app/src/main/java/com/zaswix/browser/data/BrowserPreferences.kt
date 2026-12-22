@@ -71,6 +71,18 @@ enum class DohMode(val id: String) {
     }
 }
 
+enum class IncognitoDownloadMode(val id: String) {
+    ASK("ask"),
+    PUBLIC("public"),
+    PRIVATE("private"),
+    ;
+
+    companion object {
+        fun fromId(raw: String?): IncognitoDownloadMode =
+            entries.firstOrNull { it.id == raw } ?: ASK
+    }
+}
+
 enum class DohProvider(
     val id: String,
     val displayName: String,
@@ -116,6 +128,7 @@ data class PrivacyPreferences(
     val toolbarAtTop: Boolean = true,
     val adBlockerEnabled: Boolean = true,
     val openLinksInSameTab: Boolean = true,
+    val incognitoDownloadMode: IncognitoDownloadMode = IncognitoDownloadMode.ASK,
     val homepageShortcutsEnabled: Boolean = true,
     val homepageProtectionBadgeEnabled: Boolean = true,
     val homepageShortcuts: List<HomepageShortcut> = BrowserPreferences.DEFAULT_HOMEPAGE_SHORTCUTS,
@@ -152,6 +165,7 @@ class BrowserPreferences(context: Context) {
         val TOOLBAR_AT_TOP = booleanPreferencesKey("toolbar_at_top")
         val AD_BLOCKER_ENABLED = booleanPreferencesKey("ad_blocker_enabled")
         val OPEN_LINKS_IN_SAME_TAB = booleanPreferencesKey("open_links_in_same_tab")
+        val INCOGNITO_DOWNLOAD_MODE = stringPreferencesKey("incognito_download_mode")
         val HOMEPAGE_SHORTCUTS_ENABLED = booleanPreferencesKey("homepage_shortcuts_enabled")
         val HOMEPAGE_PROTECTION_BADGE_ENABLED = booleanPreferencesKey("homepage_protection_badge_enabled")
         val HOMEPAGE_SHORTCUTS_JSON = stringPreferencesKey("homepage_shortcuts_json")
@@ -186,6 +200,7 @@ class BrowserPreferences(context: Context) {
             toolbarAtTop = prefs[Keys.TOOLBAR_AT_TOP] ?: true,
             adBlockerEnabled = prefs[Keys.AD_BLOCKER_ENABLED] ?: true,
             openLinksInSameTab = prefs[Keys.OPEN_LINKS_IN_SAME_TAB] ?: true,
+            incognitoDownloadMode = IncognitoDownloadMode.fromId(prefs[Keys.INCOGNITO_DOWNLOAD_MODE]),
             homepageShortcutsEnabled = prefs[Keys.HOMEPAGE_SHORTCUTS_ENABLED] ?: true,
             homepageProtectionBadgeEnabled = prefs[Keys.HOMEPAGE_PROTECTION_BADGE_ENABLED] ?: true,
             homepageShortcuts = parseHomepageShortcuts(prefs[Keys.HOMEPAGE_SHORTCUTS_JSON]),
@@ -279,6 +294,12 @@ class BrowserPreferences(context: Context) {
     suspend fun setOpenLinksInSameTab(sameTab: Boolean) {
         dataStore.edit { prefs ->
             prefs[Keys.OPEN_LINKS_IN_SAME_TAB] = sameTab
+        }
+    }
+
+    suspend fun setIncognitoDownloadMode(mode: IncognitoDownloadMode) {
+        dataStore.edit { prefs ->
+            prefs[Keys.INCOGNITO_DOWNLOAD_MODE] = mode.id
         }
     }
 
@@ -383,6 +404,7 @@ class BrowserPreferences(context: Context) {
             prefs[Keys.TOOLBAR_AT_TOP] = restored.toolbarAtTop
             prefs[Keys.AD_BLOCKER_ENABLED] = restored.adBlockerEnabled
             prefs[Keys.OPEN_LINKS_IN_SAME_TAB] = restored.openLinksInSameTab
+            prefs[Keys.INCOGNITO_DOWNLOAD_MODE] = restored.incognitoDownloadMode.id
             val currentSiteMap = parseSiteSettingsMap(prefs[Keys.SITE_SETTINGS_JSON]).toMutableMap()
             restored.siteSettingsByHost.forEach { (host, settings) ->
                 val cleanHost = normalizeSiteHost(host)

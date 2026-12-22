@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -166,6 +167,7 @@ fun DownloadsSheet(
     onDismiss: () -> Unit,
     onOpenDownload: (DownloadRecord) -> Unit,
     onShareDownload: (DownloadRecord) -> Unit,
+    onSaveToPublic: (DownloadRecord) -> Unit = {},
     onPauseDownload: (DownloadRecord) -> Unit,
     onResumeDownload: (DownloadRecord) -> Unit,
     onCancelDownload: (DownloadRecord) -> Unit,
@@ -413,6 +415,19 @@ fun DownloadsSheet(
                                         }
 
                                         DownloadStatus.COMPLETED -> {
+                                            if (record.isPrivate) {
+                                                IconButton(
+                                                    onClick = { onSaveToPublic(record) },
+                                                    modifier = Modifier.testTag("save_public_download_${record.id}"),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.SaveAlt,
+                                                        contentDescription = stringResource(R.string.cd_save_download_to_public),
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                }
+                                            }
                                             IconButton(
                                                 onClick = { onOpenDownload(record) },
                                                 modifier = Modifier.testTag("open_download_${record.id}"),

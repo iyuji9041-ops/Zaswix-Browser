@@ -509,4 +509,21 @@
     <string name="settings_adblock_desc">Block ad scripts, popunders, and malicious redirects across websites</string>
     <string name="settings_same_tab_links_title">Open links in same tab</string>
     <string name="settings_same_tab_links_desc">Load new-window links inside the active tab instead of spawning extra tabs</string>
+    <string name="settings_incognito_download_title">Incognito download storage</string>
+    <string name="settings_incognito_download_desc_ask">Ask every time whether to save in Gallery/Downloads or keep private</string>
+    <string name="settings_incognito_download_desc_public">Save to public Downloads/Gallery (tabs and history stay private)</string>
+    <string name="settings_incognito_download_desc_private">Keep in app-private storage (auto-deleted when Incognito closes)</string>
+    <string name="settings_incognito_download_ask">Ask</string>
+    <string name="settings_incognito_download_public">Public</string>
+    <string name="settings_incognito_download_private">Private</string>
+    <string name="incognito_download_dialog_title">Where to save this download?</string>
+    <string name="incognito_download_dialog_body">Private downloads stay hidden from Gallery and Video Player, and are permanently deleted when all Incognito tabs close or the app restarts.</string>
+    <string name="incognito_download_dialog_file">File: %1$s</string>
+    <string name="incognito_download_dialog_remember">Remember my choice</string>
+    <string name="incognito_download_dialog_public">Public Downloads (Gallery)</string>
+    <string name="incognito_download_dialog_private">Private only (Auto-delete)</string>
+    <string name="cd_save_download_to_public">Save to public Downloads</string>
+    <string name="snackbar_download_saved_to_public">Saved to Downloads: %1$s</string>
+    <string name="snackbar_download_save_to_public_failed">Could not save file to public Downloads</string>
+    <string name="fenix_downloads_private_badge">PRIVATE</string>
 </resources>

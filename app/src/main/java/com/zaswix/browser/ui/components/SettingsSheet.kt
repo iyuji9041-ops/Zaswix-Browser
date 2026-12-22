@@ -26,6 +26,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,6 +57,7 @@ import com.zaswix.browser.data.AutoplayPolicy
 import com.zaswix.browser.data.BrowserPreferences
 import com.zaswix.browser.data.DohMode
 import com.zaswix.browser.data.DohProvider
+import com.zaswix.browser.data.IncognitoDownloadMode
 import com.zaswix.browser.data.PrivacyPreferences
 import com.zaswix.browser.engine.ManagedExtension
 import com.zaswix.browser.model.SearchEngine
@@ -79,6 +81,7 @@ fun SettingsSheet(
     onToggleToolbarAtTop: (Boolean) -> Unit = {},
     onToggleAdBlocker: (Boolean) -> Unit = {},
     onToggleOpenLinksInSameTab: (Boolean) -> Unit = {},
+    onSelectIncognitoDownloadMode: (IncognitoDownloadMode) -> Unit = {},
     onToggleMediaDownloadButton: (Boolean) -> Unit = {},
     onToggleMediaAfterPlayback: (Boolean) -> Unit = {},
     onSelectAutoplayPolicy: (AutoplayPolicy) -> Unit = {},
@@ -525,6 +528,54 @@ fun SettingsSheet(
                             onCheckedChange = onToggleOpenLinksInSameTab,
                             testTag = "settings_same_tab_links_switch",
                         )
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            thickness = 0.5.dp,
+                        )
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_incognito_download_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = when (preferences.incognitoDownloadMode) {
+                                    IncognitoDownloadMode.ASK ->
+                                        stringResource(R.string.settings_incognito_download_desc_ask)
+                                    IncognitoDownloadMode.PUBLIC ->
+                                        stringResource(R.string.settings_incognito_download_desc_public)
+                                    IncognitoDownloadMode.PRIVATE ->
+                                        stringResource(R.string.settings_incognito_download_desc_private)
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                listOf(
+                                    IncognitoDownloadMode.ASK to R.string.settings_incognito_download_ask,
+                                    IncognitoDownloadMode.PUBLIC to R.string.settings_incognito_download_public,
+                                    IncognitoDownloadMode.PRIVATE to R.string.settings_incognito_download_private,
+                                ).forEach { (mode, labelRes) ->
+                                    FilterChip(
+                                        selected = preferences.incognitoDownloadMode == mode,
+                                        onClick = { onSelectIncognitoDownloadMode(mode) },
+                                        label = {
+                                            Text(
+                                                text = stringResource(labelRes),
+                                                maxLines = 1,
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("settings_incognito_download_${mode.id}"),
+                                    )
+                                }
+                            }
+                        }
                         HorizontalDivider(
                             color = MaterialTheme.colorScheme.outlineVariant,
                             thickness = 0.5.dp,
