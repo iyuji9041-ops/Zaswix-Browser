@@ -15,14 +15,18 @@ android {
     applicationId = "com.zaswix.browser"
     minSdk = 26
     targetSdk = 37
-    versionCode = 12
-    versionName = "1.0.0-alpha.13"
+    versionCode = 13
+    versionName = "1.0.0-alpha.14"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
     ndk {
       abiFilters += listOf("arm64-v8a")
     }
+  }
+
+  androidResources {
+    localeFilters += listOf("en")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -46,7 +50,8 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
@@ -128,20 +133,12 @@ dependencies {
   implementation(libs.mozilla.browser.state)
   implementation(libs.mozilla.browser.toolbar)
   implementation(libs.mozilla.browser.icons)
-  implementation(libs.mozilla.browser.menu2)
   implementation(libs.mozilla.browser.domains)
-  implementation(libs.mozilla.browser.session.storage)
   implementation(libs.mozilla.feature.tabs)
-  implementation(libs.mozilla.feature.session)
   implementation(libs.mozilla.feature.toolbar)
-  implementation(libs.mozilla.feature.downloads)
-  implementation(libs.mozilla.feature.addons)
   implementation(libs.mozilla.concept.engine)
   implementation(libs.mozilla.concept.fetch)
-  implementation(libs.mozilla.concept.menu)
   implementation(libs.mozilla.concept.toolbar)
-  implementation(libs.mozilla.support.ktx)
-  implementation(libs.mozilla.ui.tabcounter)
   implementation(libs.mozilla.ui.icons)
   implementation(libs.youtubedl.library)
   implementation(libs.youtubedl.ffmpeg)

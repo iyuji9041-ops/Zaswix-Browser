@@ -9,12 +9,28 @@
 -dontwarn org.mozilla.gecko.**
 -dontwarn org.mozilla.geckoview.**
 
-# Preserve native methods invoked across the Gecko JNI boundary
+# Keep Mozilla Components classes used via reflection/serialization/callbacks
+-keep class mozilla.components.** { *; }
+-keep interface mozilla.components.** { *; }
+-dontwarn mozilla.components.**
+
+# Keep youtubedl-android & FFmpeg wrapper classes and Jackson-mapped models
+-keep class com.yausername.** { *; }
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+-keep class com.fasterxml.jackson.** { *; }
+-dontwarn com.yausername.**
+-dontwarn com.fasterxml.jackson.**
+-dontwarn org.apache.commons.**
+-dontwarn java.awt.**
+-dontwarn javax.naming.**
+-dontwarn org.slf4j.**
+
+# Preserve native methods invoked across JNI boundaries
 -keepclasseswithmembernames,includedescriptorclasses class * {
     native <methods>;
 }
 
-# Preserve GeckoView Parcelable SessionState classes
+# Preserve GeckoView and Android Parcelable CREATOR fields
 -keepclassmembers class * implements android.os.Parcelable {
     public static final ** CREATOR;
 }

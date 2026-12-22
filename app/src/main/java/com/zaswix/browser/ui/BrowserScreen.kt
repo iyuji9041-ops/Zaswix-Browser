@@ -88,7 +88,6 @@ import com.zaswix.browser.ui.components.BookmarksSheet
 import com.zaswix.browser.ui.components.ContextMenuSheet
 import com.zaswix.browser.ui.components.CustomiseHomepageSheet
 import com.zaswix.browser.ui.components.DetectedMediaSheet
-import com.zaswix.browser.ui.components.DownloadsSheet
 import com.zaswix.browser.ui.components.ExportBackupPassphraseDialog
 import com.zaswix.browser.ui.components.ExtensionPopupSheet
 import com.zaswix.browser.ui.components.ExtensionPromptDialog
