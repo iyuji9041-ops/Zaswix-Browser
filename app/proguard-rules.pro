@@ -8,6 +8,8 @@
 
 -dontwarn org.mozilla.gecko.**
 -dontwarn org.mozilla.geckoview.**
+-dontwarn mozilla.telemetry.**
+-dontwarn org.mozilla.experiments.**
 
 # Keep Mozilla Components classes used via reflection/serialization/callbacks
 -keep class mozilla.components.** { *; }
