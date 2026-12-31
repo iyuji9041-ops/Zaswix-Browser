@@ -70,11 +70,7 @@ class ExtensionUpdateWorker(
                 dataCollectionPermissions: Array<String>,
             ): GeckoResult<WebExtension.PermissionPromptResponse> =
                 GeckoResult.fromValue(
-                    WebExtension.PermissionPromptResponse(
-                        isPermissionsGranted = false,
-                        isPrivateModeGranted = false,
-                        isTechnicalAndInteractionDataGranted = false,
-                    ),
+                    WebExtension.PermissionPromptResponse(false, false, false),
                 )
 
             override fun onUpdatePrompt(
