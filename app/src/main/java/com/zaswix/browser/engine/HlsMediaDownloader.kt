@@ -721,6 +721,7 @@ object HlsMediaDownloader {
         maxBytes: Long,
     ): ByteArray {
         var currentUrl = initialUrl
+        var allowSensitiveHeaders = true
         var conn: HttpURLConnection? = null
         try {
             for (redirect in 0 until MAX_REDIRECTS) {
@@ -730,8 +731,10 @@ object HlsMediaDownloader {
                     readTimeout = 25_000
                     setRequestProperty("Accept-Encoding", "identity")
                     if (userAgent.isNotBlank()) setRequestProperty("User-Agent", userAgent)
-                    if (!cookie.isNullOrBlank()) setRequestProperty("Cookie", cookie)
-                    if (referer.isNotBlank()) setRequestProperty("Referer", referer)
+                    if (allowSensitiveHeaders) {
+                        if (!cookie.isNullOrBlank()) setRequestProperty("Cookie", cookie)
+                        if (referer.isNotBlank()) setRequestProperty("Referer", referer)
+                    }
                     if (byteRange != null && byteRange.length > 0L) {
                         val end = byteRange.offset + byteRange.length - 1L
                         setRequestProperty("Range", "bytes=${byteRange.offset}-$end")
@@ -742,7 +745,12 @@ object HlsMediaDownloader {
                     val location = nextConn.getHeaderField("Location")?.trim()
                     nextConn.disconnect()
                     if (location.isNullOrEmpty()) throw IOException("Empty redirect")
-                    currentUrl = URL(URL(currentUrl), location).toString()
+                    val nextUrl = resolveUrl(currentUrl, location)
+                        ?: throw IOException("Unsupported redirect scheme")
+                    if (!DownloadForegroundService.shouldKeepSensitiveHeaders(initialUrl, nextUrl)) {
+                        allowSensitiveHeaders = false
+                    }
+                    currentUrl = nextUrl
                     continue
                 }
                 conn = nextConn
@@ -791,7 +799,16 @@ object HlsMediaDownloader {
     }
 
     private fun resolveUrl(baseUrl: String, candidate: String): String? {
-        return runCatching { URL(URL(baseUrl), candidate).toString() }.getOrNull()
+        return runCatching {
+            val resolved = URL(URL(baseUrl), candidate).toString()
+            if (resolved.startsWith("https://", ignoreCase = true) ||
+                resolved.startsWith("http://", ignoreCase = true)
+            ) {
+                resolved
+            } else {
+                null
+            }
+        }.getOrNull()
     }
 
     private fun parseByteRange(raw: String, fallbackOffset: Long): Pair<HlsByteRange, Long>? {

@@ -622,29 +622,32 @@ class ExtensionManager(
     private fun stageXpiToCache(context: Context, documentUri: Uri): Result<File> {
         return runCatching {
             val extDir = File(context.cacheDir, "extensions").apply { mkdirs() }
-            val resolvedName = resolveFileName(context, documentUri)
-                ?.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                ?.takeIf { it.isNotBlank() }
-                ?: "extension_${System.currentTimeMillis()}.xpi"
+            val outputFile = File.createTempFile("ext_", ".xpi", extDir)
+            try {
+                context.contentResolver.openInputStream(documentUri)?.use { input ->
+                    outputFile.outputStream().use { output ->
+                        val buf = ByteArray(16 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n == -1) break
+                            total += n
+                            if (total > MAX_XPI_BYTES) {
+                                error("Extension package exceeds 50 MB limit")
+                            }
+                            output.write(buf, 0, n)
+                        }
+                    }
+                } ?: error("Unable to open selected .xpi file")
 
-            val finalName = if (resolvedName.endsWith(".xpi", ignoreCase = true)) {
-                resolvedName
-            } else {
-                "$resolvedName.xpi"
-            }
-
-            val outputFile = File(extDir, finalName)
-            context.contentResolver.openInputStream(documentUri)?.use { input ->
-                outputFile.outputStream().use { output ->
-                    input.copyTo(output)
+                if (outputFile.length() <= 0L) {
+                    error("Selected .xpi file is empty")
                 }
-            } ?: error("Unable to open selected .xpi file")
-
-            if (outputFile.length() <= 0L) {
-                outputFile.delete()
-                error("Selected .xpi file is empty")
+                outputFile
+            } catch (e: Throwable) {
+                runCatching { outputFile.delete() }
+                throw e
             }
-            outputFile
         }
     }
 
@@ -663,6 +666,7 @@ class ExtensionManager(
     }
 
     private fun resolveFinalXpiUrl(initialUrl: String): String {
+        if (!isAmoXpiUrl(initialUrl)) return initialUrl
         return runCatching {
             var currentUrl = initialUrl
             repeat(MAX_REDIRECT_HOPS) {
@@ -673,17 +677,20 @@ class ExtensionManager(
                     readTimeout = 8_000
                     setRequestProperty("User-Agent", "Mozilla/5.0 (Android; Mobile) Gecko/136.0 Firefox/136.0")
                 }
-                val code = try {
+                val (code, location) = try {
                     connection.connect()
-                    connection.responseCode
+                    val status = connection.responseCode
+                    val loc = if (status in 300..399) connection.getHeaderField("Location")?.trim() else null
+                    status to loc
                 } finally {
                     connection.disconnect()
                 }
 
                 if (code in 300..399) {
-                    val location = connection.getHeaderField("Location")?.trim()
                     if (location.isNullOrEmpty()) return@runCatching currentUrl
-                    currentUrl = URI(currentUrl).resolve(location).toString()
+                    val nextUrl = URI(currentUrl).resolve(location).toString()
+                    if (!isAmoXpiUrl(nextUrl)) return@runCatching currentUrl
+                    currentUrl = nextUrl
                 } else {
                     return@runCatching currentUrl
                 }
@@ -706,6 +713,7 @@ class ExtensionManager(
         const val UBLOCK_ORIGIN_LATEST_XPI =
             "https://addons.mozilla.org/firefox/downloads/latest/ublock-origin/latest.xpi"
         private const val MAX_REDIRECT_HOPS = 5
+        private const val MAX_XPI_BYTES = 50L * 1024L * 1024L
 
         val RECOMMENDED_EXTENSIONS: List<RecommendedExtension> = listOf(
             RecommendedExtension(
@@ -724,11 +732,10 @@ class ExtensionManager(
         fun isAmoXpiUrl(rawUrl: String): Boolean {
             val trimmed = rawUrl.trim()
             if (trimmed.isEmpty()) return false
-            // Use java.net.URI instead of android.net.Uri so validation enforces http/https schemes
-            // strictly and runs deterministically in both Android runtime and pure JVM unit tests.
+            // Require HTTPS strictly for remote AMO XPI URLs.
             val parsed = runCatching { URI(trimmed) }.getOrNull() ?: return false
             val scheme = parsed.scheme?.lowercase().orEmpty()
-            if (scheme != "https" && scheme != "http") return false
+            if (scheme != "https") return false
             val host = parsed.host?.lowercase().orEmpty()
             val path = parsed.path?.lowercase().orEmpty()
             val isAmoHost = host == "addons.mozilla.org" ||

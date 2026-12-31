@@ -87,6 +87,7 @@ class PasswordVaultRepository internal constructor(
     }
 
     suspend fun findMatchingLogins(domainOrOrigin: String): List<SavedLogin> = withContext(Dispatchers.IO) {
+        val targetOrigin = normalizeOriginKey(domainOrOrigin)
         val targetHost = hostExtractor(domainOrOrigin)
         if (targetHost.isEmpty()) return@withContext emptyList()
         mutex.withLock {
@@ -97,10 +98,12 @@ class PasswordVaultRepository internal constructor(
                 return@withContext emptyList()
             }
             _logins.value.filter { entry ->
-                val entryHost = hostExtractor(entry.origin)
-                entryHost.equals(targetHost, ignoreCase = true) ||
-                    entryHost.endsWith(".$targetHost", ignoreCase = true) ||
-                    targetHost.endsWith(".$entryHost", ignoreCase = true)
+                isOriginMatch(
+                    entryOrigin = entry.origin,
+                    targetOrigin = domainOrOrigin,
+                    targetKey = targetOrigin,
+                    hostExtractor = hostExtractor,
+                )
             }
         }
     }
@@ -127,10 +130,12 @@ class PasswordVaultRepository internal constructor(
             }
 
             val current = _logins.value
+            val cleanOriginKey = normalizeOriginKey(cleanOrigin)
             val existingIndex = current.indexOfFirst { existing ->
                 (!id.isNullOrBlank() && existing.id == id) ||
                     (
-                        hostExtractor(existing.origin).equals(hostExtractor(cleanOrigin), ignoreCase = true) &&
+                        normalizeOriginKey(existing.origin) == cleanOriginKey &&
+                            cleanOriginKey.isNotEmpty() &&
                             existing.username.equals(cleanUser, ignoreCase = true)
                         )
             }
@@ -257,8 +262,11 @@ class PasswordVaultRepository internal constructor(
                 val origin = candidate.origin.trim()
                 if (origin.isEmpty() || candidate.password.isEmpty()) continue
                 val cleanUser = candidate.username.trim()
+                val cleanOriginKey = normalizeOriginKey(origin)
                 val existingIndex = current.indexOfFirst {
-                    hostExtractor(it.origin) == hostExtractor(origin) && it.username == cleanUser
+                    normalizeOriginKey(it.origin) == cleanOriginKey &&
+                        cleanOriginKey.isNotEmpty() &&
+                        it.username == cleanUser
                 }
                 if (existingIndex >= 0) {
                     val existing = current[existingIndex]
@@ -358,25 +366,29 @@ class PasswordVaultRepository internal constructor(
         }
 
         val plaintext = array.toString().toByteArray(StandardCharsets.UTF_8)
-        return runCatching {
-            val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
-            // Let Android Keystore generate a fresh random 12-byte IV on every write for GCM safety.
-            cipher.init(Cipher.ENCRYPT_MODE, keyProvider.getOrCreateSecretKey())
-            val iv = cipher.iv
-            val ciphertext = cipher.doFinal(plaintext)
+        return try {
+            runCatching {
+                val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+                // Let Android Keystore generate a fresh random 12-byte IV on every write for GCM safety.
+                cipher.init(Cipher.ENCRYPT_MODE, keyProvider.getOrCreateSecretKey())
+                val iv = cipher.iv
+                val ciphertext = cipher.doFinal(plaintext)
 
-            val outputBytes = ByteBuffer.allocate(4 + iv.size + ciphertext.size)
-                .putInt(iv.size)
-                .put(iv)
-                .put(ciphertext)
-                .array()
+                val outputBytes = ByteBuffer.allocate(4 + iv.size + ciphertext.size)
+                    .putInt(iv.size)
+                    .put(iv)
+                    .put(ciphertext)
+                    .array()
 
-            // Write atomically via temp file + rename so we control .bak ourselves (AtomicFile uses
-            // "<name>.bak" internally and would otherwise overwrite/consume our corrupt-vault backup).
-            writeFileAtomically(vaultFile, outputBytes)
-            // Keep one last-known-good encrypted copy after every successful primary write.
-            runCatching { writeFileAtomically(lastKnownGoodFile, outputBytes) }
-            Unit
+                // Write atomically via temp file + rename so we control .bak ourselves (AtomicFile uses
+                // "<name>.bak" internally and would otherwise overwrite/consume our corrupt-vault backup).
+                writeFileAtomically(vaultFile, outputBytes)
+                // Keep one last-known-good encrypted copy after every successful primary write.
+                runCatching { writeFileAtomically(lastKnownGoodFile, outputBytes) }
+                Unit
+            }
+        } finally {
+            plaintext.fill(0)
         }
     }
 
@@ -435,7 +447,11 @@ class PasswordVaultRepository internal constructor(
                 GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv),
             )
             val plaintextBytes = cipher.doFinal(ciphertext)
-            val json = JSONArray(String(plaintextBytes, StandardCharsets.UTF_8))
+            val json = try {
+                JSONArray(String(plaintextBytes, StandardCharsets.UTF_8))
+            } finally {
+                plaintextBytes.fill(0)
+            }
             return buildList {
                 for (i in 0 until json.length()) {
                     val obj = json.optJSONObject(i) ?: continue
@@ -479,11 +495,45 @@ class PasswordVaultRepository internal constructor(
             }
         }
 
+        fun normalizeOriginKey(originOrDomain: String): String {
+            val trimmed = originOrDomain.trim()
+            if (trimmed.isEmpty()) return ""
+            val parsed = runCatching { java.net.URI(trimmed) }.getOrNull()
+            val scheme = parsed?.scheme?.lowercase()?.takeIf { it == "http" || it == "https" }
+            val host = parsed?.host?.lowercase()?.removePrefix("www.")?.takeIf { it.isNotBlank() }
+            if (scheme != null && host != null) {
+                val defaultPort = if (scheme == "https") 443 else 80
+                val port = if (parsed.port > 0) parsed.port else defaultPort
+                return "$scheme://$host:$port"
+            }
+            val fallbackHost = normalizeHost(trimmed)
+            return if (fallbackHost.isNotEmpty()) fallbackHost else ""
+        }
+
+        internal fun isOriginMatch(
+            entryOrigin: String,
+            targetOrigin: String,
+            targetKey: String,
+            hostExtractor: (String) -> String,
+        ): Boolean {
+            val entryKey = normalizeOriginKey(entryOrigin)
+            if (entryKey.contains("://") && targetKey.contains("://")) {
+                // Strict scheme + host + port equality prevents HTTPS->HTTP downgrade and cross-port reuse.
+                return entryKey == targetKey
+            }
+            // Bare domain query (e.g. GeckoView domain lookup without scheme): match exact host only.
+            val entryHost = hostExtractor(entryOrigin)
+            val targetHost = hostExtractor(targetOrigin)
+            return entryHost.isNotEmpty() && entryHost.equals(targetHost, ignoreCase = true)
+        }
+
         fun normalizeHost(originOrDomain: String): String {
             val trimmed = originOrDomain.trim()
             if (trimmed.isEmpty()) return ""
-            val parsedHost = runCatching { Uri.parse(trimmed).host }.getOrNull()
-            return (parsedHost?.takeIf { it.isNotBlank() } ?: trimmed)
+            val parsedHost = runCatching { java.net.URI(trimmed).host }.getOrNull()
+                ?: runCatching { Uri.parse(trimmed).host }.getOrNull()
+            val candidate = (parsedHost?.takeIf { it.isNotBlank() } ?: trimmed.substringBefore('/').substringBefore('?'))
+            return candidate
                 .lowercase()
                 .removePrefix("www.")
         }

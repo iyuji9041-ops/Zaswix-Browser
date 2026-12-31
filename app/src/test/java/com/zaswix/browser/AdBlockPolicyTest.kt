@@ -37,5 +37,15 @@ class AdBlockPolicyTest {
                 isNewWindow = true,
             ),
         )
+        assertTrue(
+            AdBlockPolicy.shouldBlockNavigation(
+                targetUrl = "https://adservice.google.com/adsid/google/ui",
+                currentPageUrl = "https://news.example/article",
+                isNewWindow = true,
+            ),
+        )
+        assertFalse(AdBlockPolicy.isSameSite("victim.github.io", "attacker.github.io"))
+        assertFalse(AdBlockPolicy.isSameSite("a.co.uk", "b.co.uk"))
+        assertTrue(AdBlockPolicy.isSameSite("m.example.co.uk", "www.example.co.uk"))
     }
 }

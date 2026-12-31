@@ -105,4 +105,55 @@ class DownloadIntegrityTest {
         )
         assertTrue(blankFallback.startsWith("download_"))
     }
+
+    @Test
+    fun `shouldKeepSensitiveHeaders allows same origin and blocks cross-origin or HTTPS downgrade`() {
+        assertTrue(
+            DownloadForegroundService.shouldKeepSensitiveHeaders(
+                "https://example.com/a/file.zip",
+                "https://example.com/b/file.zip",
+            ),
+        )
+        assertTrue(
+            DownloadForegroundService.shouldKeepSensitiveHeaders(
+                "https://example.com:443/a",
+                "https://example.com/b",
+            ),
+        )
+        assertFalse(
+            DownloadForegroundService.shouldKeepSensitiveHeaders(
+                "https://example.com/a",
+                "https://cdn.other.com/a",
+            ),
+        )
+        assertFalse(
+            DownloadForegroundService.shouldKeepSensitiveHeaders(
+                "https://example.com/a",
+                "http://example.com/a",
+            ),
+        )
+        assertFalse(
+            DownloadForegroundService.shouldKeepSensitiveHeaders(
+                "https://example.com/a",
+                "https://example.com:8443/a",
+            ),
+        )
+    }
+
+    @Test
+    fun `isPathInsideDir blocks sibling prefix bypass and parent traversal`() {
+        val tempRoot = java.nio.file.Files.createTempDirectory("zaswix_path_test").toFile()
+        try {
+            val base = java.io.File(tempRoot, "private_downloads").apply { mkdirs() }
+            val inside = java.io.File(base, "video.mp4")
+            val siblingPrefix = java.io.File(tempRoot, "private_downloads_evil/video.mp4")
+            val escaped = java.io.File(base, "../secret.txt")
+            assertTrue(DownloadForegroundService.isPathInsideDir(base, inside))
+            assertFalse(DownloadForegroundService.isPathInsideDir(base, siblingPrefix))
+            assertFalse(DownloadForegroundService.isPathInsideDir(base, escaped))
+            assertFalse(DownloadForegroundService.isPathInsideDir(base, base))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
 }

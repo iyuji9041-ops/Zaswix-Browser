@@ -1257,6 +1257,8 @@ class TabManager(
     private fun evictWarmSession(tabId: String) {
         val session = warmSessions.remove(tabId) ?: return
         if (session === currentSession) return
+        pageToolsPortsByTab.remove(tabId)
+        cachedSessionUserAgents.remove(tabId)
         onSessionDetached(session)
         clearSessionDelegates(session)
         if (session.isOpen) {
@@ -1503,8 +1505,16 @@ class TabManager(
                     .firstOrNull { it.key.equals("content-type", ignoreCase = true) }
                     ?.value
                     .orEmpty()
+                val isAmoHost = runCatching {
+                    val uri = java.net.URI(response.uri.trim())
+                    val host = uri.host?.lowercase().orEmpty()
+                    uri.scheme.equals("https", ignoreCase = true) &&
+                        (host == "addons.mozilla.org" ||
+                            host.endsWith(".addons.mozilla.org") ||
+                            host == "addons.cdn.mozilla.net")
+                }.getOrDefault(false)
                 if (ExtensionManager.isAmoXpiUrl(response.uri) ||
-                    contentType.contains("application/x-xpinstall", ignoreCase = true)
+                    (isAmoHost && contentType.contains("application/x-xpinstall", ignoreCase = true))
                 ) {
                     onAmoExtensionInstallRequested(response.uri)
                 } else {
@@ -1708,12 +1718,15 @@ class TabManager(
                     )
                 }
                 if (currentSession === session && session.isOpen) {
-                    onSessionAttached(session)
-                    _state.update { stateNow ->
-                        if (stateNow.activeTabId == tabId && stateNow.activeSession !== session) {
-                            stateNow.copy(activeSession = session)
-                        } else {
-                            stateNow
+                    val changed = _state.value.activeTabId == tabId && _state.value.activeSession !== session
+                    if (changed) {
+                        onSessionAttached(session)
+                        _state.update { stateNow ->
+                            if (stateNow.activeTabId == tabId && stateNow.activeSession !== session) {
+                                stateNow.copy(activeSession = session)
+                            } else {
+                                stateNow
+                            }
                         }
                     }
                 }

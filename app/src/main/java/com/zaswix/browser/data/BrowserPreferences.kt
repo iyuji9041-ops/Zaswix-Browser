@@ -464,14 +464,16 @@ class BrowserPreferences(context: Context) {
         private fun sanitizeShortcutUrl(rawUrl: String): String? {
             val trimmed = rawUrl.trim()
             if (trimmed.isEmpty()) return null
-            val candidate = if (trimmed.startsWith("http://", ignoreCase = true) ||
-                trimmed.startsWith("https://", ignoreCase = true)
-            ) {
-                trimmed
-            } else {
-                "https://$trimmed"
+            val hasExplicitScheme = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:").containsMatchIn(trimmed)
+            val candidate = when {
+                trimmed.startsWith("http://", ignoreCase = true) ||
+                    trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+                hasExplicitScheme -> return null
+                else -> "https://$trimmed"
             }
-            val parsed = runCatching { Uri.parse(candidate) }.getOrNull() ?: return null
+            val parsed = runCatching { java.net.URI(candidate) }.getOrNull() ?: return null
+            val scheme = parsed.scheme?.lowercase()
+            if (scheme != "http" && scheme != "https") return null
             val host = parsed.host?.trim().orEmpty()
             return if (host.isNotEmpty()) candidate else null
         }

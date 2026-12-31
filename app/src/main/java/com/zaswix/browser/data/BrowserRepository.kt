@@ -93,18 +93,30 @@ class BrowserRepository internal constructor(
 
     private val _history = MutableStateFlow<List<HistoryEntry>>(emptyList())
     val history: StateFlow<List<HistoryEntry>> = _history.asStateFlow()
+    @Volatile
+    private var visitedUrlsCache: Set<String> = emptySet()
 
     private val _downloads = MutableStateFlow<List<DownloadRecord>>(emptyList())
     val downloads: StateFlow<List<DownloadRecord>> = _downloads.asStateFlow()
 
+    @Volatile
+    private var loaded: Boolean = false
     private var lastDownloadsPersistMs: Long = 0L
     private var downloadsDirty: Boolean = false
 
+    suspend fun ensureLoaded() {
+        if (loaded) return
+        loadAll()
+    }
+
     suspend fun loadAll() = withContext(Dispatchers.IO) {
         mutex.withLock {
-            _history.value = readHistoryLocked()
+            val loadedHistory = readHistoryLocked()
+            _history.value = loadedHistory
+            visitedUrlsCache = loadedHistory.mapTo(HashSet()) { it.url }
             val (loadedDownloads, normalizedAny) = readDownloadsLocked()
             _downloads.value = loadedDownloads
+            loaded = true
             if (normalizedAny) {
                 writeDownloadsLocked(loadedDownloads)
                 lastDownloadsPersistMs = clockMs()
@@ -117,7 +129,8 @@ class BrowserRepository internal constructor(
         val cleanUrl = url.trim()
         if (cleanUrl.isEmpty() ||
             cleanUrl.equals("about:blank", ignoreCase = true) ||
-            cleanUrl.startsWith("view-source:", ignoreCase = true)
+            cleanUrl.startsWith("view-source:", ignoreCase = true) ||
+            (!cleanUrl.startsWith("http://", ignoreCase = true) && !cleanUrl.startsWith("https://", ignoreCase = true))
         ) {
             return@withContext
         }
@@ -137,6 +150,7 @@ class BrowserRepository internal constructor(
                 (listOf(HistoryEntry(title = resolvedTitle, url = cleanUrl)) + deduped).take(MAX_HISTORY_ENTRIES)
             }
             _history.value = next
+            visitedUrlsCache = next.mapTo(HashSet()) { it.url }
             writeHistoryLocked(next)
         }
     }
@@ -160,6 +174,7 @@ class BrowserRepository internal constructor(
         mutex.withLock {
             val next = _history.value.filterNot { it.id == id }
             _history.value = next
+            visitedUrlsCache = next.mapTo(HashSet()) { it.url }
             writeHistoryLocked(next)
         }
     }
@@ -167,13 +182,14 @@ class BrowserRepository internal constructor(
     suspend fun clearHistory() = withContext(Dispatchers.IO) {
         mutex.withLock {
             _history.value = emptyList()
+            visitedUrlsCache = emptySet()
             writeHistoryLocked(emptyList())
         }
     }
 
     fun getVisitedFlags(urls: Array<String>): BooleanArray {
         if (urls.isEmpty()) return BooleanArray(0)
-        val visitedSet = _history.value.mapTo(HashSet()) { it.url }
+        val visitedSet = visitedUrlsCache
         return BooleanArray(urls.size) { index ->
             visitedSet.contains(urls[index])
         }
@@ -236,6 +252,7 @@ class BrowserRepository internal constructor(
         totalBytes: Long,
         contentUri: String,
     ) = withContext(Dispatchers.IO) {
+        if (systemDownloadId < 0L) return@withContext
         mutex.withLock {
             val current = _downloads.value
             val index = current.indexOfFirst { it.systemDownloadId == systemDownloadId }

@@ -49,6 +49,12 @@ class IncomingIntentHelperTest {
             Uri.parse("content://com.other.app.provider/secret.html"),
         )
         assertNull(IncomingIntentHelper.resolveIntent(externalContent, SearchEngine.DUCKDUCKGO, ownPkg))
+
+        val privateContent = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("content://com.zaswix.browser.fileprovider/private_downloads/secret.mp4"),
+        )
+        assertNull(IncomingIntentHelper.resolveIntent(privateContent, SearchEngine.DUCKDUCKGO, ownPkg))
     }
 
     @Test

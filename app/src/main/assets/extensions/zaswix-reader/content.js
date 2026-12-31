@@ -205,6 +205,32 @@
     return bestNode || document.body;
   }
 
+  function sanitizeElement(el) {
+    el.removeAttribute("style");
+    el.removeAttribute("class");
+    el.removeAttribute("id");
+    el.removeAttribute("width");
+    el.removeAttribute("height");
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase();
+      if (name.startsWith("on") || name === "formaction" || name === "srcdoc") {
+        el.removeAttribute(attr.name);
+        continue;
+      }
+      if (name === "href" || name === "xlink:href") {
+        const val = (attr.value || "").trim().toLowerCase();
+        if (!(val.startsWith("https://") || val.startsWith("http://") || val.startsWith("mailto:") || val.startsWith("#"))) {
+          el.removeAttribute(attr.name);
+        }
+      } else if (name === "src") {
+        const val = (attr.value || "").trim().toLowerCase();
+        if (!(val.startsWith("https://") || val.startsWith("http://"))) {
+          el.removeAttribute(attr.name);
+        }
+      }
+    }
+  }
+
   function buildSanitizedReaderFragment(sourceNode) {
     const clone = sourceNode.cloneNode(true);
     const removeSelectors = [
@@ -212,6 +238,14 @@
       "style",
       "noscript",
       "iframe",
+      "svg",
+      "math",
+      "object",
+      "embed",
+      "link",
+      "base",
+      "meta",
+      "area",
       "nav",
       "header",
       "footer",
@@ -234,19 +268,8 @@
       ".newsletter",
     ];
     clone.querySelectorAll(removeSelectors.join(",")).forEach((n) => n.remove());
-
-    clone.querySelectorAll("*").forEach((el) => {
-      el.removeAttribute("style");
-      el.removeAttribute("class");
-      el.removeAttribute("width");
-      el.removeAttribute("height");
-      for (const attr of Array.from(el.attributes)) {
-        if (attr.name.toLowerCase().startsWith("on")) {
-          el.removeAttribute(attr.name);
-        }
-      }
-    });
-
+    sanitizeElement(clone);
+    clone.querySelectorAll("*").forEach(sanitizeElement);
     return clone;
   }
 
@@ -350,21 +373,10 @@
     if (readabilityDebounceTimer) clearTimeout(readabilityDebounceTimer);
     readabilityDebounceTimer = setTimeout(() => {
       reportReadability(false);
-    }, 450);
+    }, 600);
   }
 
   function setupDynamicReadabilityObservers() {
-    if (typeof MutationObserver === "function") {
-      const target = document.body || document.documentElement;
-      if (target) {
-        const observer = new MutationObserver(() => {
-          if (!readingModeEnabled) {
-            scheduleReadabilityCheck();
-          }
-        });
-        observer.observe(target, { childList: true, subtree: true });
-      }
-    }
     window.addEventListener("popstate", () => {
       lastReportedReadable = null;
       scheduleReadabilityCheck();
@@ -375,7 +387,7 @@
     });
   }
 
-  document.addEventListener("DOMContentLoaded", () => {
+  function initOnReady() {
     if (darkReaderEnabled) {
       applyDarkReader(true);
     }
@@ -384,13 +396,17 @@
     }
     setupDynamicReadabilityObservers();
     reportReadability(true);
-    setTimeout(() => reportReadability(false), 500);
-    setTimeout(() => reportReadability(false), 1600);
-  });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initOnReady, { once: true });
+  } else {
+    initOnReady();
+  }
 
   window.addEventListener("load", () => {
     reportReadability(false);
-  });
+  }, { once: true });
 
   try {
     nativePort = browser.runtime.connectNative("zaswix_page_tools");
@@ -406,7 +422,9 @@
       }
     });
     nativePort.postMessage({ type: "READY" });
-    reportReadability(true);
+    if (document.readyState !== "loading") {
+      reportReadability(true);
+    }
   } catch (_) {
     // Native messaging unavailable on restricted internal documents such as about:blank
   }

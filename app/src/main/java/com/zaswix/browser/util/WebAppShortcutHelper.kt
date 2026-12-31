@@ -32,7 +32,11 @@ object WebAppShortcutHelper {
         }
 
         val cleanUrl = OmniboxInputParser.stripViewSourcePrefix(url).trim()
-        if (cleanUrl.isEmpty() || cleanUrl.equals(OmniboxInputParser.BLANK_URL, ignoreCase = true)) {
+        val scheme = runCatching { java.net.URI(cleanUrl).scheme?.lowercase() }.getOrNull()
+        if (cleanUrl.isEmpty() ||
+            cleanUrl.equals(OmniboxInputParser.BLANK_URL, ignoreCase = true) ||
+            (scheme != "http" && scheme != "https")
+        ) {
             return false
         }
 

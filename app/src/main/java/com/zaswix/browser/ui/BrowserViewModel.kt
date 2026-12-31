@@ -81,6 +81,8 @@ import org.mozilla.geckoview.Autocomplete
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.WebResponse
 import java.io.File
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
 enum class ActiveModal {
@@ -337,6 +339,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     // writing private filenames or URLs to BrowserRepository's persistent download history.
     private val _privateDownloads = MutableStateFlow<List<DownloadRecord>>(emptyList())
     private val activePrivateDownloadJobs = CopyOnWriteArrayList<Job>()
+    private val activePrivateDownloadIds = ConcurrentHashMap.newKeySet<String>()
 
     private val bookmarksFlow = bookmarkRepository.bookmarks.stateIn(
         scope = viewModelScope,
@@ -501,8 +504,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             startupDataMutex.withLock {
                 if (startupDataLoaded) return@withLock
-                // Wipe any private download files left behind by a prior crash or forced process kill.
+                // Wipe any private download files and temp yt-dlp cookies left behind by a prior crash.
                 DownloadExecutor.clearPrivateDownloads(appContext)
+                com.zaswix.browser.engine.YtDlpMediaEngine.cleanTempCookies(appContext)
+                com.zaswix.browser.engine.ExtensionUpdateWorker.schedulePeriodicUpdates(appContext)
                 passwordVault.loadAll()
                 bookmarkRepository.migrateLegacyIfNeeded()
                 repository.loadAll()
@@ -737,10 +742,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 IncognitoDownloadMode.ASK -> {
                     val fileName = runCatching { Uri.parse(imageUrl).lastPathSegment }.getOrNull()
                         ?.takeIf { it.isNotBlank() } ?: "image"
-                    _pendingIncognitoDownload.value = PendingIncognitoDownload.Image(
-                        imageUrl = imageUrl,
-                        referer = referer,
-                        displayFileName = fileName,
+                    replacePendingIncognitoDownload(
+                        PendingIncognitoDownload.Image(
+                            imageUrl = imageUrl,
+                            referer = referer,
+                            displayFileName = fileName,
+                        ),
                     )
                     return
                 }
@@ -763,7 +770,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         cookieIsPrivate: Boolean,
         savePrivately: Boolean,
     ) {
-        viewModelScope.launch {
+        val downloadId = UUID.randomUUID().toString()
+        val task: suspend () -> Unit = {
             val cookie = tabManager.queryCookiesForUrl(imageUrl, cookieIsPrivate)
             val result = DownloadExecutor.enqueueImageDownload(
                 context = appContext,
@@ -772,16 +780,28 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 cookie = cookie,
                 referer = referer,
                 isPrivate = savePrivately,
+                downloadId = downloadId,
                 onPrivateProgress = { record -> upsertPrivateDownload(record) },
             )
             result.fold(
                 onSuccess = {
                     emitMessage(appContext.getString(R.string.snackbar_image_download_started))
                 },
-                onFailure = {
+                onFailure = { error ->
+                    if (error is CancellationException) return@fold
                     emitMessage(appContext.getString(R.string.snackbar_image_download_failed))
                 },
             )
+        }
+        if (savePrivately) {
+            launchDownloadTask(
+                downloadId = downloadId,
+                isPrivate = true,
+                notificationTitle = "Image download",
+                block = task,
+            )
+        } else {
+            viewModelScope.launch { task() }
         }
     }
 
@@ -1087,10 +1107,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (isPrivate) {
             when (preferencesFlow.value.incognitoDownloadMode) {
                 IncognitoDownloadMode.ASK -> {
-                    _pendingIncognitoDownload.value = PendingIncognitoDownload.ExternalResponse(
-                        session = session,
-                        response = response,
-                        displayFileName = DownloadExecutor.resolveSuggestedFileName(response),
+                    replacePendingIncognitoDownload(
+                        PendingIncognitoDownload.ExternalResponse(
+                            session = session,
+                            response = response,
+                            displayFileName = DownloadExecutor.resolveSuggestedFileName(response),
+                        ),
                     )
                     return
                 }
@@ -1107,14 +1129,96 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         executeExternalResponseDownload(session, response, savePrivately = false)
     }
 
+    private fun replacePendingIncognitoDownload(next: PendingIncognitoDownload?) {
+        val previous = _pendingIncognitoDownload.value
+        _pendingIncognitoDownload.value = next
+        if (previous is PendingIncognitoDownload.ExternalResponse && previous !== next) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { previous.response.body?.close() }
+            }
+        }
+    }
+
+    private fun launchDownloadTask(
+        downloadId: String,
+        isPrivate: Boolean,
+        notificationTitle: String,
+        block: suspend () -> Unit,
+    ) {
+        if (isPrivate) {
+            activePrivateDownloadIds.add(downloadId)
+            val started = DownloadForegroundService.runBackgroundTask(
+                context = appContext,
+                taskId = downloadId,
+                isPrivate = true,
+                onCancel = {
+                    activePrivateDownloadIds.remove(downloadId)
+                    com.zaswix.browser.engine.YtDlpMediaEngine.cancelProcess(downloadId)
+                    _privateDownloads.update { list ->
+                        list.map { item ->
+                            if (item.id == downloadId && item.status == DownloadStatus.DOWNLOADING) {
+                                item.copy(
+                                    status = DownloadStatus.CANCELLED,
+                                    speedLabel = "",
+                                    etaSeconds = -1L,
+                                    downloadStage = "",
+                                )
+                            } else {
+                                item
+                            }
+                        }
+                    }
+                },
+                block = {
+                    try {
+                        block()
+                    } finally {
+                        activePrivateDownloadIds.remove(downloadId)
+                    }
+                },
+            )
+            if (started) return
+
+            // Fallback if Android blocked foreground service start (e.g. strict background state).
+            var job: Job? = null
+            job = viewModelScope.launch {
+                try {
+                    block()
+                } finally {
+                    activePrivateDownloadIds.remove(downloadId)
+                    job?.let { activePrivateDownloadJobs.remove(it) }
+                }
+            }
+            activePrivateDownloadJobs.add(job)
+            return
+        }
+
+        // Non-private downloads: run inside the foreground service so even blob:/data: streams
+        // survive app backgrounding and screen-off Doze.
+        val started = DownloadForegroundService.runBackgroundTask(
+            context = appContext,
+            taskId = downloadId,
+            isPrivate = false,
+            notificationTitle = notificationTitle,
+            block = block,
+        )
+        if (!started) {
+            viewModelScope.launch { block() }
+        }
+    }
+
     private fun executeExternalResponseDownload(
         session: GeckoSession,
         response: WebResponse,
         savePrivately: Boolean,
     ) {
-        var downloadJob: Job? = null
-        downloadJob = viewModelScope.launch {
-            try {
+        val suggestedName = DownloadExecutor.resolveSuggestedFileName(response)
+        val parsedScheme = runCatching { Uri.parse(response.uri).scheme?.lowercase() }.getOrNull()
+        val isHttp = parsedScheme == "http" || parsedScheme == "https"
+        val downloadId = UUID.randomUUID().toString()
+
+        if (!savePrivately && isHttp) {
+            viewModelScope.launch {
                 val result = DownloadExecutor.enqueueExternalResponse(
                     context = appContext,
                     session = session,
@@ -1123,27 +1227,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     cookieProvider = { url, privateSession ->
                         tabManager.queryCookiesForUrl(url, privateSession)
                     },
-                    savePrivately = savePrivately,
-                    onPrivateProgress = { record ->
-                        upsertPrivateDownload(record)
-                    },
+                    savePrivately = false,
+                    downloadId = downloadId,
                 )
                 result.fold(
                     onSuccess = { record ->
-                        if (savePrivately) {
-                            emitMessage(
-                                appContext.getString(
-                                    R.string.snackbar_private_download_completed,
-                                    record.fileName,
-                                ),
-                            )
-                        } else {
-                            emitMessage(
-                                appContext.getString(R.string.snackbar_download_enqueued, record.fileName),
-                            )
-                            if (record.systemDownloadId >= 0L) {
-                                pollSystemDownloadStatus()
-                            }
+                        emitMessage(
+                            appContext.getString(R.string.snackbar_download_enqueued, record.fileName),
+                        )
+                        if (record.systemDownloadId >= 0L) {
+                            pollSystemDownloadStatus()
                         }
                     },
                     onFailure = { error ->
@@ -1152,14 +1245,53 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         emitMessage(appContext.getString(R.string.snackbar_download_failed, reason))
                     },
                 )
-            } finally {
-                if (savePrivately) {
-                    downloadJob?.let { activePrivateDownloadJobs.remove(it) }
-                }
             }
+            return
         }
-        if (savePrivately) {
-            activePrivateDownloadJobs.add(downloadJob)
+
+        launchDownloadTask(
+            downloadId = downloadId,
+            isPrivate = savePrivately,
+            notificationTitle = suggestedName,
+        ) {
+            val result = DownloadExecutor.enqueueExternalResponse(
+                context = appContext,
+                session = session,
+                response = response,
+                repository = repository,
+                cookieProvider = { url, privateSession ->
+                    tabManager.queryCookiesForUrl(url, privateSession)
+                },
+                savePrivately = savePrivately,
+                downloadId = downloadId,
+                onPrivateProgress = { record ->
+                    upsertPrivateDownload(record)
+                },
+            )
+            result.fold(
+                onSuccess = { record ->
+                    if (savePrivately) {
+                        emitMessage(
+                            appContext.getString(
+                                R.string.snackbar_private_download_completed,
+                                record.fileName,
+                            ),
+                        )
+                    } else {
+                        emitMessage(
+                            appContext.getString(R.string.snackbar_download_enqueued, record.fileName),
+                        )
+                        if (record.systemDownloadId >= 0L) {
+                            pollSystemDownloadStatus()
+                        }
+                    }
+                },
+                onFailure = { error ->
+                    if (error is CancellationException) return@fold
+                    val reason = error.localizedMessage ?: "Network error"
+                    emitMessage(appContext.getString(R.string.snackbar_download_failed, reason))
+                },
+            )
         }
     }
 
@@ -1177,6 +1309,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun clearPrivateDownloadsSession() {
+        val idsToCancel = activePrivateDownloadIds.toList()
+        activePrivateDownloadIds.clear()
+        idsToCancel.forEach { id ->
+            DownloadForegroundService.cancel(appContext, id)
+        }
         val jobsToCancel = activePrivateDownloadJobs.toList()
         activePrivateDownloadJobs.clear()
         jobsToCancel.forEach { it.cancel() }
@@ -1231,7 +1368,29 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun cancelDownload(record: DownloadRecord) {
-        if (record.isPrivate) return
+        if (record.isPrivate) {
+            activePrivateDownloadIds.remove(record.id)
+            DownloadForegroundService.cancel(appContext, record.id)
+            com.zaswix.browser.engine.YtDlpMediaEngine.cancelProcess(record.id)
+            _privateDownloads.update { list ->
+                list.map { item ->
+                    if (item.id == record.id && item.status == DownloadStatus.DOWNLOADING) {
+                        item.copy(
+                            status = DownloadStatus.CANCELLED,
+                            speedLabel = "",
+                            etaSeconds = -1L,
+                            downloadStage = "",
+                        )
+                    } else {
+                        item
+                    }
+                }
+            }
+            viewModelScope.launch {
+                DownloadExecutor.deletePrivateDownloadFile(appContext, record.fileName)
+            }
+            return
+        }
         DownloadForegroundService.cancel(appContext, record.id)
     }
 
@@ -1250,6 +1409,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun removeDownload(id: String) {
         val privateRecord = _privateDownloads.value.firstOrNull { it.id == id }
         if (privateRecord != null) {
+            if (privateRecord.status == DownloadStatus.DOWNLOADING) {
+                activePrivateDownloadIds.remove(id)
+                DownloadForegroundService.cancel(appContext, id)
+                com.zaswix.browser.engine.YtDlpMediaEngine.cancelProcess(id)
+            }
             _privateDownloads.update { list -> list.filterNot { it.id == id } }
             viewModelScope.launch {
                 DownloadExecutor.deletePrivateDownloadFile(appContext, privateRecord.fileName)
@@ -1259,10 +1423,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val normalRecord = repository.downloads.value.firstOrNull { it.id == id }
         if (normalRecord != null) {
             if (normalRecord.status == DownloadStatus.DOWNLOADING) {
+                // Let DownloadForegroundService cancel and delete staging safely without racing active writers.
                 DownloadForegroundService.cancel(appContext, id)
-            }
-            if (normalRecord.tempFilePath.isNotBlank()) {
-                runCatching { File(normalRecord.tempFilePath).deleteRecursively() }
+            } else if (normalRecord.tempFilePath.isNotBlank()) {
+                val stagingDir = File(appContext.filesDir, "active_downloads")
+                val target = File(normalRecord.tempFilePath)
+                if (DownloadForegroundService.isPathInsideDir(stagingDir, target)) {
+                    runCatching { target.deleteRecursively() }
+                }
             }
         }
         viewModelScope.launch { repository.removeDownload(id) }
@@ -1533,10 +1701,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (activeTab.isPrivate) {
             when (preferencesFlow.value.incognitoDownloadMode) {
                 IncognitoDownloadMode.ASK -> {
-                    _pendingIncognitoDownload.value = PendingIncognitoDownload.PagePdf(
-                        title = activeTab.title,
-                        pageUrl = activeTab.url,
-                        displayFileName = "${activeTab.title.ifBlank { "page" }}.pdf",
+                    replacePendingIncognitoDownload(
+                        PendingIncognitoDownload.PagePdf(
+                            title = activeTab.title,
+                            pageUrl = activeTab.url,
+                            displayFileName = "${activeTab.title.ifBlank { "page" }}.pdf",
+                        ),
                     )
                     return
                 }
@@ -1697,11 +1867,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             when (preferencesFlow.value.incognitoDownloadMode) {
                 IncognitoDownloadMode.ASK -> {
                     val label = media.title.ifBlank { variant?.label.orEmpty() }.ifBlank { "media" }
-                    _pendingIncognitoDownload.value = PendingIncognitoDownload.DetectedMediaItem(
-                        media = media,
-                        variant = variant,
-                        ytDlpOptions = ytDlpOptions,
-                        displayFileName = label,
+                    replacePendingIncognitoDownload(
+                        PendingIncognitoDownload.DetectedMediaItem(
+                            media = media,
+                            variant = variant,
+                            ytDlpOptions = ytDlpOptions,
+                            displayFileName = label,
+                        ),
                     )
                     return
                 }
@@ -1725,46 +1897,48 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         savePrivately: Boolean,
     ) {
         val targetUrl = variant?.url ?: media.url
-        var downloadJob: Job? = null
-        downloadJob = viewModelScope.launch {
-            try {
-                val cookie = tabManager.queryCookiesForUrl(targetUrl, media.isPrivate)
-                val result = DownloadExecutor.enqueueDetectedMediaDownload(
-                    context = appContext,
-                    media = media,
-                    targetUrl = targetUrl,
-                    repository = repository,
-                    cookie = cookie,
-                    selectedVariant = variant,
-                    ytDlpOptions = ytDlpOptions,
-                    savePrivately = savePrivately,
-                    onPrivateProgress = { record ->
-                        upsertPrivateDownload(record)
-                    },
-                )
-                result.fold(
-                    onSuccess = { name ->
-                        val msgRes = if (savePrivately) {
-                            R.string.snackbar_private_download_completed
-                        } else {
-                            R.string.snackbar_download_enqueued
-                        }
-                        emitMessage(appContext.getString(msgRes, name))
-                    },
-                    onFailure = { error ->
-                        if (error is CancellationException) return@fold
-                        val reason = error.localizedMessage ?: "Download failed"
-                        emitMessage(appContext.getString(R.string.snackbar_download_failed, reason))
-                    },
-                )
-            } finally {
-                if (savePrivately) {
-                    downloadJob?.let { activePrivateDownloadJobs.remove(it) }
-                }
-            }
+        val downloadId = UUID.randomUUID().toString()
+        val task: suspend () -> Unit = {
+            val cookie = tabManager.queryCookiesForUrl(targetUrl, media.isPrivate)
+            val result = DownloadExecutor.enqueueDetectedMediaDownload(
+                context = appContext,
+                media = media,
+                targetUrl = targetUrl,
+                repository = repository,
+                cookie = cookie,
+                selectedVariant = variant,
+                ytDlpOptions = ytDlpOptions,
+                savePrivately = savePrivately,
+                downloadId = downloadId,
+                onPrivateProgress = { record ->
+                    upsertPrivateDownload(record)
+                },
+            )
+            result.fold(
+                onSuccess = { name ->
+                    val msgRes = if (savePrivately) {
+                        R.string.snackbar_private_download_completed
+                    } else {
+                        R.string.snackbar_download_enqueued
+                    }
+                    emitMessage(appContext.getString(msgRes, name))
+                },
+                onFailure = { error ->
+                    if (error is CancellationException) return@fold
+                    val reason = error.localizedMessage ?: "Download failed"
+                    emitMessage(appContext.getString(R.string.snackbar_download_failed, reason))
+                },
+            )
         }
         if (savePrivately) {
-            activePrivateDownloadJobs.add(downloadJob)
+            launchDownloadTask(
+                downloadId = downloadId,
+                isPrivate = true,
+                notificationTitle = media.title.ifBlank { "Media download" },
+                block = task,
+            )
+        } else {
+            viewModelScope.launch { task() }
         }
     }
 
@@ -1864,6 +2038,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             isWebAppMode.value = false
             isShredding.value = true
             repository.clearHistory()
+            repository.clearDownloads()
+            withContext(Dispatchers.IO) {
+                CrashLogManager.clearCrashLogs(appContext)
+                com.zaswix.browser.engine.YtDlpMediaEngine.cleanTempCookies(appContext)
+            }
             val result = tabManager.shredAllData()
             isShredding.value = false
             if (result.isSuccess) {

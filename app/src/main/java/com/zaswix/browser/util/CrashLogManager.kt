@@ -31,6 +31,7 @@ object CrashLogManager {
     @Volatile
     private var installed = false
 
+    @Synchronized
     fun install(context: Context) {
         if (installed) return
         val appContext = context.applicationContext
@@ -77,7 +78,12 @@ object CrashLogManager {
     ): File {
         logsDir.mkdirs()
         val report = formatCrashReport(metadata, threadName, throwable, nowMs)
-        val outFile = File(logsDir, "crash_$nowMs.log")
+        var outFile = File(logsDir, "crash_$nowMs.log")
+        var suffix = 1
+        while (outFile.exists()) {
+            outFile = File(logsDir, "crash_${nowMs}_$suffix.log")
+            suffix++
+        }
         outFile.writeText(report)
         runCatching { outFile.setLastModified(nowMs) }
         pruneOldLogs(logsDir, MAX_CRASH_LOGS)
@@ -126,17 +132,17 @@ object CrashLogManager {
      */
     internal fun sanitizeText(raw: String): String {
         var cleaned = raw
-            .replace(Regex("(?:https?|file|content|javascript)://[^\\s\"'<>\\)\\]]+", RegexOption.IGNORE_CASE), "[redacted-url]")
-            .replace(Regex("(?:about|data):[^\\s\"'<>\\)\\]]+", RegexOption.IGNORE_CASE), "[redacted-uri]")
+            .replace(Regex("(?:https?|wss?|ftp|file|content|view-source|blob|javascript)://[^\\s\"'<>\\)\\]]+", RegexOption.IGNORE_CASE), "[redacted-url]")
+            .replace(Regex("(?:about|data|javascript):[^\\s\"'<>\\)\\]]+", RegexOption.IGNORE_CASE), "[redacted-uri]")
             .replace(
                 Regex(
-                    "(?i)\\b(password|passwd|pwd|username|user_name|login|query|search|title|url|uri|token|cookie|authorization|secret|referer)=[^\\s,;\\)\\]]+",
+                    "(?i)\\b(password|passwd|pwd|username|user_name|login|query|search|title|url|uri|token|access_token|api_key|jwt|bearer|session|cookie|authorization|secret|referer|email)=[^\\s,;\\)\\]]+",
                 ),
                 "$1=[redacted]",
             )
             .replace(
                 Regex(
-                    "(?i)\\b(password|passwd|pwd|username|authorization|cookie)\\s*:\\s*[^\\r\\n,;]+",
+                    "(?i)\"?(password|passwd|pwd|username|user_name|authorization|cookie|token|access_token|api_key|secret|session|jwt|email)\"?\\s*:\\s*(\"[^\"]*\"|[^\\r\\n,;}\\]]+)",
                 ),
                 "$1: [redacted]",
             )

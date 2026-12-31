@@ -134,6 +134,11 @@
     <string name="download_notif_failed">Download failed</string>
     <string name="download_notif_paused_timeout">Download paused</string>
     <string name="download_action_resume">Resume</string>
+    <string name="download_action_pause">Pause</string>
+    <string name="download_action_cancel">Cancel</string>
+    <string name="download_notif_private_title">Private download in progress</string>
+    <string name="download_notif_private_text">Running privately in the background</string>
+    <string name="password_biometric_vault_subtitle">Unlock to view or export saved passwords</string>
     <string name="download_paused_system_limit">Paused by the system time limit</string>
     <string name="download_error_connection_lost_resume">Connection lost, tap Resume</string>
     <string name="download_error_sign_in_needed">Sign-in needed, open the page and retry</string>

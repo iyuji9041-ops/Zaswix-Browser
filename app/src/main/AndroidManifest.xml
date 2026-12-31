@@ -12,6 +12,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- Required on Android 14+ for the in-app resumable download foreground service -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Keeps CPU and Wi-Fi awake while foreground downloads continue with screen off -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Normal install-time permission used to gate password autofill behind BiometricPrompt -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 

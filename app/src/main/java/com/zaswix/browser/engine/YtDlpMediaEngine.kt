@@ -162,9 +162,9 @@ object YtDlpMediaEngine {
     fun sanitizeUrl(rawUrl: String): String {
         val trimmed = rawUrl.trim()
         if (trimmed.isEmpty()) return ""
-        val parsed = runCatching { URI(trimmed) }.getOrNull() ?: return trimmed
-        val scheme = parsed.scheme?.lowercase(Locale.US)?.takeIf { it == "http" || it == "https" } ?: return trimmed
-        val host = parsed.host?.lowercase(Locale.US)?.removePrefix("www.") ?: return trimmed
+        val parsed = runCatching { URI(trimmed) }.getOrNull() ?: return ""
+        val scheme = parsed.scheme?.lowercase(Locale.US)?.takeIf { it == "http" || it == "https" } ?: return ""
+        val host = parsed.host?.lowercase(Locale.US)?.removePrefix("www.") ?: return ""
         val path = parsed.path.orEmpty()
         val rawQuery = parsed.rawQuery.orEmpty()
 
@@ -219,7 +219,34 @@ object YtDlpMediaEngine {
             // Avoid requesting 150+ YouTube auto-translate tracks (which triggers HTTP 429 on tracks like ab-ar).
             return "en.*,hi.*,es.*,fr.*,de.*,ja.*,ko.*,pt.*,ar.*,ru.*,.*-orig,-live_chat"
         }
-        return "$clean,-live_chat"
+        val filtered = clean.split(',')
+            .map { it.trim() }
+            .filter { it.matches(SUB_LANG_TOKEN_REGEX) }
+            .joinToString(",")
+        return if (filtered.isNotEmpty()) "$filtered,-live_chat" else "en.*,.*-orig,-live_chat"
+    }
+
+    internal fun sanitizeAudioFormat(rawFormat: String): String {
+        val clean = rawFormat.trim().lowercase(Locale.US)
+        return if (clean in ALLOWED_AUDIO_FORMATS) clean else ""
+    }
+
+    internal fun sanitizeSectionRange(rawSection: String): String {
+        val clean = rawSection.trim().removePrefix("*").trim()
+        return if (clean.matches(SECTION_RANGE_REGEX)) clean else ""
+    }
+
+    private val ALLOWED_AUDIO_FORMATS = setOf("mp3", "m4a", "opus", "aac", "flac", "wav", "ogg")
+    private val SECTION_RANGE_REGEX = Regex("^\\d{1,2}(:\\d{2}){0,2}(\\.\\d+)?-\\d{1,2}(:\\d{2}){0,2}(\\.\\d+)?$")
+    private val SUB_LANG_TOKEN_REGEX = Regex("^-?[a-zA-Z0-9._*-]{1,24}$")
+
+    fun cleanTempCookies(context: Context) {
+        runCatching {
+            val dir = File(context.applicationContext.cacheDir, "ytdlp_tmp")
+            if (dir.exists()) {
+                dir.listFiles()?.forEach { it.deleteRecursively() }
+            }
+        }
     }
 
     internal fun looksLikeOutdatedExtractorError(message: String?): Boolean {
@@ -280,6 +307,10 @@ object YtDlpMediaEngine {
         return runCatching {
             val dir = File(context.applicationContext.cacheDir, "ytdlp_tmp").apply { mkdirs() }
             File.createTempFile("cookies_", ".txt", dir).apply {
+                setReadable(false, false)
+                setWritable(false, false)
+                setReadable(true, true)
+                setWritable(true, true)
                 writeText(content)
             }
         }.getOrNull()
@@ -294,8 +325,11 @@ object YtDlpMediaEngine {
         isPrivate: Boolean,
     ): Result<YtDlpExtractedMetadata> = withContext(Dispatchers.IO) {
         val cleanUrl = sanitizeUrl(pageUrl)
-        // Ensure latest extractor rules if running on an un-updated bundled binary.
-        if (getInstalledVersion(context) == null) {
+        if (cleanUrl.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("Unsupported video URL scheme"))
+        }
+        // Ensure latest extractor rules if running on an un-updated bundled binary (skip in Private mode).
+        if (!isPrivate && getInstalledVersion(context) == null) {
             runCatching { updateExtractorResult(context) }
         }
         val firstAttempt = runMetadataFetch(
@@ -307,7 +341,7 @@ object YtDlpMediaEngine {
             isPrivate = isPrivate,
         )
         val firstError = firstAttempt.exceptionOrNull()
-        if (firstError != null && looksLikeOutdatedExtractorError(firstError.message)) {
+        if (!isPrivate && firstError != null && looksLikeOutdatedExtractorError(firstError.message)) {
             // Auto-upgrade yt-dlp once on extractor/version failures and retry immediately.
             val updateRes = updateExtractorResult(context)
             if (updateRes.outcome == YtDlpUpdateOutcome.UPDATED) {
@@ -341,7 +375,6 @@ object YtDlpMediaEngine {
                 addOption("--quiet")
                 addOption("--ignore-errors")
                 addOption("--no-warnings")
-                addOption("--no-check-certificates")
                 addOption("--compat-options", "manifest-filesize-approx,no-youtube-unavailable-videos")
                 addOption("--socket-timeout", "15")
                 addOption("--retries", "2")
@@ -535,9 +568,12 @@ object YtDlpMediaEngine {
         onProgress: suspend (YtDlpProgressUpdate) -> Unit,
     ): YtDlpDownloadResult = withContext(Dispatchers.IO) {
         val cleanUrl = sanitizeUrl(pageUrl)
+        if (cleanUrl.isEmpty()) {
+            throw IllegalArgumentException("Unsupported video URL scheme")
+        }
         // If yt-dlp has never been OTA-updated yet (bundled AAR binary), pull the latest extractor
-        // before attempting download so YouTube doesn't reject/warn on an outdated binary.
-        if (getInstalledVersion(context) == null) {
+        // before attempting download so YouTube doesn't reject/warn on an outdated binary (skip in Private mode).
+        if (!isPrivate && getInstalledVersion(context) == null) {
             runCatching { updateExtractorResult(context) }
         }
         try {
@@ -559,7 +595,7 @@ object YtDlpMediaEngine {
         } catch (ce: CancellationException) {
             throw ce
         } catch (err: Throwable) {
-            val cleanAudioExt = audioFormat.trim().lowercase(Locale.US)
+            val cleanAudioExt = sanitizeAudioFormat(audioFormat)
             if (downloadOptions.includeSubtitles && looksLikeSubtitleDownloadError(err.message)) {
                 // Subtitle rate limits (e.g. HTTP 429) must never fail the main video download.
                 workDir.listFiles()?.forEach { runCatching { it.deleteRecursively() } }
@@ -621,7 +657,7 @@ object YtDlpMediaEngine {
                     onProgress = onProgress,
                 )
             }
-            if (looksLikeOutdatedExtractorError(err.message)) {
+            if (!isPrivate && looksLikeOutdatedExtractorError(err.message)) {
                 val updateRes = runCatching { updateExtractorResult(context) }.getOrNull()
                 if (updateRes?.outcome == YtDlpUpdateOutcome.UPDATED) {
                     workDir.listFiles()?.forEach { runCatching { it.deleteRecursively() } }
@@ -667,14 +703,13 @@ object YtDlpMediaEngine {
             workDir.mkdirs()
         }
 
-        val cleanAudioExt = audioFormat.trim().lowercase(Locale.US)
-        val cleanSection = downloadOptions.downloadSections.trim().removePrefix("*")
+        val cleanAudioExt = sanitizeAudioFormat(audioFormat)
+        val cleanSection = sanitizeSectionRange(downloadOptions.downloadSections)
         val cookieFile = createTempCookieFile(context, cleanUrl, cookie)
         val request = YoutubeDLRequest(cleanUrl).apply {
             addOption("--no-playlist")
             addOption("--no-warnings")
             addOption("--no-mtime")
-            addOption("--no-check-certificates")
             addOption("--restrict-filenames")
             addOption("--newline")
             addOption("-N", "4")

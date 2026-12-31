@@ -111,6 +111,13 @@ object AdBlockPolicy {
         "wikipedia.org",
     )
 
+    private val MULTI_PART_PUBLIC_SUFFIXES = setOf(
+        "co.uk", "org.uk", "gov.uk", "ac.uk", "co.in", "net.in", "org.in", "gov.in",
+        "com.au", "net.au", "org.au", "co.jp", "ne.jp", "or.jp", "com.br", "co.nz",
+        "github.io", "gitlab.io", "pages.dev", "vercel.app", "netlify.app", "appspot.com",
+        "cloudfront.net", "azurewebsites.net", "herokuapp.com", "blogspot.com", "wordpress.com",
+    )
+
     fun extractHost(url: String): String {
         val trimmed = url.trim()
         if (trimmed.isEmpty()) return ""
@@ -123,20 +130,37 @@ object AdBlockPolicy {
         return host == domain || host.endsWith(".$domain")
     }
 
+    private fun registrableRoot(host: String): String {
+        val parts = host.split('.').filter { it.isNotEmpty() }
+        if (parts.size <= 2) return parts.joinToString(".")
+        val lastTwo = "${parts[parts.size - 2]}.${parts[parts.size - 1]}"
+        return if (lastTwo in MULTI_PART_PUBLIC_SUFFIXES && parts.size >= 3) {
+            "${parts[parts.size - 3]}.$lastTwo"
+        } else {
+            lastTwo
+        }
+    }
+
     fun isSameSite(firstHost: String, secondHost: String): Boolean {
         val a = firstHost.lowercase(Locale.US).removePrefix("www.")
         val b = secondHost.lowercase(Locale.US).removePrefix("www.")
         if (a.isEmpty() || b.isEmpty()) return false
         if (a == b) return true
-        val rootA = a.split('.').takeLast(2).joinToString(".")
-        val rootB = b.split('.').takeLast(2).joinToString(".")
+        val rootA = registrableRoot(a)
+        val rootB = registrableRoot(b)
         return rootA.isNotEmpty() && rootA == rootB
     }
 
     fun isKnownAdHost(host: String): Boolean {
-        val clean = host.lowercase(Locale.US).removePrefix("www.")
-        if (clean.isEmpty()) return false
-        return AD_AND_POPUP_HOSTS.any { matchesDomain(clean, it) }
+        var candidate = host.lowercase(Locale.US).removePrefix("www.")
+        if (candidate.isEmpty()) return false
+        while (candidate.isNotEmpty()) {
+            if (candidate in AD_AND_POPUP_HOSTS) return true
+            val dot = candidate.indexOf('.')
+            if (dot < 0 || dot >= candidate.lastIndex) break
+            candidate = candidate.substring(dot + 1)
+        }
+        return false
     }
 
     /**
@@ -154,22 +178,21 @@ object AdBlockPolicy {
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
             return false
         }
-        val targetHost = extractHost(trimmed)
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
+        val targetHost = uri.host?.lowercase(Locale.US)?.removePrefix("www.").orEmpty()
         if (targetHost.isEmpty()) return false
-        if (SAFE_AUTH_AND_MEDIA_HOSTS.any { matchesDomain(targetHost, it) }) {
-            return false
-        }
+        // Check explicit ad/tracker hosts BEFORE safe allowlist so adservice.google.com is blocked.
         if (isKnownAdHost(targetHost)) {
             return true
+        }
+        if (SAFE_AUTH_AND_MEDIA_HOSTS.any { matchesDomain(targetHost, it) }) {
+            return false
         }
         val currentHost = extractHost(currentPageUrl)
         if (currentHost.isNotEmpty() && isSameSite(currentHost, targetHost)) {
             return false
         }
-        val pathAndQuery = runCatching {
-            val uri = URI(trimmed)
-            (uri.path.orEmpty() + "?" + uri.rawQuery.orEmpty())
-        }.getOrDefault("")
+        val pathAndQuery = uri.path.orEmpty() + "?" + uri.rawQuery.orEmpty()
         if (isNewWindow && POPUP_PATH_REGEX.containsMatchIn(pathAndQuery)) {
             return true
         }

@@ -67,6 +67,7 @@ object DownloadExecutor {
         repository: BrowserRepository,
         cookieProvider: suspend (url: String, isPrivate: Boolean) -> String?,
         savePrivately: Boolean = session.settings.usePrivateMode,
+        downloadId: String = UUID.randomUUID().toString(),
         onPrivateProgress: (DownloadRecord) -> Unit = {},
     ): Result<DownloadRecord> {
         val url = response.uri
@@ -94,6 +95,7 @@ object DownloadExecutor {
                 contentLength = contentLength,
                 repository = null,
                 isPrivate = true,
+                downloadId = downloadId,
                 onProgressUpdate = onPrivateProgress,
             )
         }
@@ -117,7 +119,7 @@ object DownloadExecutor {
 
             return runCatching {
                 val record = DownloadRecord(
-                    id = UUID.randomUUID().toString(),
+                    id = downloadId,
                     fileName = fileName,
                     url = url,
                     mimeType = mimeType,
@@ -127,7 +129,7 @@ object DownloadExecutor {
                     status = DownloadStatus.DOWNLOADING,
                     isPrivate = false,
                 )
-                repository.upsertDownload(record)
+                repository.upsertDownload(record, persistImmediately = true)
                 DownloadForegroundService.startOrResume(
                     context = context.applicationContext,
                     downloadId = record.id,
@@ -146,6 +148,7 @@ object DownloadExecutor {
             contentLength = contentLength,
             repository = repository,
             isPrivate = false,
+            downloadId = downloadId,
         )
     }
 
@@ -173,7 +176,7 @@ object DownloadExecutor {
             val privateDir = File(context.applicationContext.filesDir, PRIVATE_DOWNLOADS_DIR)
             val safeName = File(fileName).name
             val target = File(privateDir, safeName)
-            if (target.exists() && target.canonicalPath.startsWith(privateDir.canonicalPath)) {
+            if (target.exists() && DownloadForegroundService.isPathInsideDir(privateDir, target)) {
                 target.delete()
             }
         }
@@ -195,7 +198,7 @@ object DownloadExecutor {
             val safeName = File(record.fileName).name.ifBlank { "download" }
             val privateFile = File(privateDir, safeName)
             val canReadFile = privateFile.exists() &&
-                privateFile.canonicalPath.startsWith(privateDir.canonicalPath)
+                DownloadForegroundService.isPathInsideDir(privateDir, privateFile)
             val sourceStream = when {
                 canReadFile -> privateFile.inputStream()
                 record.contentUri.isNotBlank() -> appContext.contentResolver.openInputStream(Uri.parse(record.contentUri))
@@ -351,7 +354,9 @@ object DownloadExecutor {
         repository: BrowserRepository,
         cookie: String? = null,
         referer: String = "",
+        userAgent: String = "",
         isPrivate: Boolean = false,
+        downloadId: String = UUID.randomUUID().toString(),
         onPrivateProgress: (DownloadRecord) -> Unit = {},
     ): Result<String> {
         return runCatching {
@@ -372,29 +377,31 @@ object DownloadExecutor {
 
             if (isPrivate) {
                 // Keep private-tab image downloads strictly inside app-private storage with zero
-                // system notifications or BrowserRepository history entries.
+                // BrowserRepository history entries.
                 return@runCatching streamPrivateHttpFile(
                     context = context,
                     url = imageUrl,
                     fileName = fileName,
                     mimeType = mimeType,
-                    userAgent = "",
+                    userAgent = userAgent,
                     cookie = cookie,
                     referer = referer,
+                    downloadId = downloadId,
                     onPrivateProgress = onPrivateProgress,
                 )
             }
 
             val record = DownloadRecord(
-                id = UUID.randomUUID().toString(),
+                id = downloadId,
                 fileName = fileName,
                 url = imageUrl,
                 mimeType = mimeType,
+                userAgent = userAgent,
                 referer = referer,
                 status = DownloadStatus.DOWNLOADING,
                 isPrivate = false,
             )
-            repository.upsertDownload(record)
+            repository.upsertDownload(record, persistImmediately = true)
             DownloadForegroundService.startOrResume(
                 context = context.applicationContext,
                 downloadId = record.id,
@@ -413,6 +420,7 @@ object DownloadExecutor {
         selectedVariant: com.zaswix.browser.data.HlsVariant? = null,
         ytDlpOptions: YtDlpDownloadOptions = YtDlpDownloadOptions(),
         savePrivately: Boolean = media.isPrivate,
+        downloadId: String = UUID.randomUUID().toString(),
         onPrivateProgress: (DownloadRecord) -> Unit = {},
     ): Result<String> {
         return runCatching {
@@ -447,7 +455,6 @@ object DownloadExecutor {
                 }
                 if (savePrivately) {
                     return@runCatching withContext(Dispatchers.IO) {
-                        val downloadId = UUID.randomUUID().toString()
                         val workDir = File(context.filesDir, "$PRIVATE_DOWNLOADS_DIR/.ytdlp_$downloadId")
                         var record = DownloadRecord(
                             id = downloadId,
@@ -600,7 +607,6 @@ object DownloadExecutor {
                     ?: media.hlsVariants.firstOrNull { it.url == resolvedUrl }?.audioUrl.orEmpty()
                 if (savePrivately) {
                     return@runCatching withContext(Dispatchers.IO) {
-                        val downloadId = UUID.randomUUID().toString()
                         val workDir = File(context.filesDir, "$PRIVATE_DOWNLOADS_DIR/.hls_$downloadId")
                         var record = DownloadRecord(
                             id = downloadId,
@@ -609,6 +615,7 @@ object DownloadExecutor {
                             mimeType = "video/mp4",
                             status = DownloadStatus.DOWNLOADING,
                             isPrivate = true,
+                            streamType = "hls",
                             hlsAudioUrl = hlsAudioUrl,
                         )
                         onPrivateProgress(record)
@@ -665,7 +672,7 @@ object DownloadExecutor {
                 }
 
                 val record = DownloadRecord(
-                    id = UUID.randomUUID().toString(),
+                    id = downloadId,
                     fileName = hlsFileName,
                     url = resolvedUrl,
                     mimeType = "video/mp4",
@@ -697,12 +704,13 @@ object DownloadExecutor {
                     cookie = cookie,
                     referer = media.referer,
                     expectedTotalBytes = media.contentLength,
+                    downloadId = downloadId,
                     onPrivateProgress = onPrivateProgress,
                 )
             }
 
             val record = DownloadRecord(
-                id = UUID.randomUUID().toString(),
+                id = downloadId,
                 fileName = fileName,
                 url = resolvedUrl,
                 mimeType = resolvedMime,
@@ -804,9 +812,9 @@ object DownloadExecutor {
         cookie: String?,
         referer: String,
         expectedTotalBytes: Long = -1L,
+        downloadId: String = UUID.randomUUID().toString(),
         onPrivateProgress: (DownloadRecord) -> Unit,
     ): String = withContext(Dispatchers.IO) {
-        val downloadId = UUID.randomUUID().toString()
         var record = DownloadRecord(
             id = downloadId,
             fileName = fileName,
@@ -817,20 +825,53 @@ object DownloadExecutor {
             isPrivate = true,
         )
         onPrivateProgress(record)
-        val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
-            connectTimeout = 15_000
-            readTimeout = 20_000
-            setRequestProperty("Accept-Encoding", "identity")
-            if (userAgent.isNotBlank()) setRequestProperty("User-Agent", userAgent)
-            if (!cookie.isNullOrBlank()) setRequestProperty("Cookie", cookie)
-            if (referer.isNotBlank()) setRequestProperty("Referer", referer)
-        }
+        var currentUrl = url
+        var allowSensitiveHeaders = true
+        var conn: java.net.HttpURLConnection? = null
+        var targetFile: File? = null
         try {
-            val contentLength = conn.contentLengthLong.takeIf { it > 0L } ?: expectedTotalBytes
-            val (uri, outStream, targetFile) = openPrivateDestinationStream(context, fileName)
+            var responseCode = -1
+            for (redirect in 0 until 6) {
+                val nextConn = (java.net.URL(currentUrl).openConnection() as java.net.HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = 15_000
+                    readTimeout = 20_000
+                    setRequestProperty("Accept-Encoding", "identity")
+                    if (userAgent.isNotBlank()) setRequestProperty("User-Agent", userAgent)
+                    if (allowSensitiveHeaders) {
+                        if (!cookie.isNullOrBlank()) setRequestProperty("Cookie", cookie)
+                        if (referer.isNotBlank()) setRequestProperty("Referer", referer)
+                    }
+                }
+                responseCode = nextConn.responseCode
+                if (responseCode in 300..399) {
+                    val location = nextConn.getHeaderField("Location")?.trim()
+                    nextConn.disconnect()
+                    if (location.isNullOrEmpty()) throw java.io.IOException("Empty redirect")
+                    val nextUrl = java.net.URL(java.net.URL(currentUrl), location).toString()
+                    val nextScheme = runCatching { URI(nextUrl).scheme?.lowercase() }.getOrNull()
+                    if (nextScheme != "http" && nextScheme != "https") {
+                        throw java.io.IOException("Unsupported redirect scheme")
+                    }
+                    if (!DownloadForegroundService.shouldKeepSensitiveHeaders(url, nextUrl)) {
+                        allowSensitiveHeaders = false
+                    }
+                    currentUrl = nextUrl
+                } else {
+                    conn = nextConn
+                    break
+                }
+            }
+            val activeConn = conn ?: throw java.io.IOException("Too many redirects")
+            if (responseCode !in 200..299) {
+                throw java.io.IOException("HTTP $responseCode")
+            }
+            val contentLength = activeConn.contentLengthLong.takeIf { it > 0L } ?: expectedTotalBytes
+            val (uri, outStream, createdFile) = openPrivateDestinationStream(context, fileName)
+            targetFile = createdFile
             var copied = 0L
             var lastEmitMs = 0L
-            conn.inputStream.use { input ->
+            activeConn.inputStream.use { input ->
                 outStream.use { output ->
                     val buf = ByteArray(16 * 1024)
                     while (true) {
@@ -844,6 +885,7 @@ object DownloadExecutor {
                             lastEmitMs = now
                             onPrivateProgress(
                                 record.copy(
+                                    fileName = createdFile.name,
                                     bytesDownloaded = copied,
                                     totalBytes = contentLength,
                                 ),
@@ -853,16 +895,20 @@ object DownloadExecutor {
                     output.flush()
                 }
             }
+            if (!DownloadForegroundService.isDownloadComplete(copied, contentLength)) {
+                throw java.io.IOException("Download interrupted before completion")
+            }
             record = record.copy(
-                fileName = targetFile.name,
+                fileName = createdFile.name,
                 contentUri = uri.toString(),
                 bytesDownloaded = copied,
                 totalBytes = copied,
                 status = DownloadStatus.COMPLETED,
             )
             onPrivateProgress(record)
-            targetFile.name
+            createdFile.name
         } catch (e: Throwable) {
+            runCatching { targetFile?.delete() }
             if (e !is CancellationException) {
                 onPrivateProgress(
                     record.copy(
@@ -873,7 +919,7 @@ object DownloadExecutor {
             }
             throw e
         } finally {
-            runCatching { conn.disconnect() }
+            runCatching { conn?.disconnect() }
         }
     }
 
@@ -947,9 +993,9 @@ object DownloadExecutor {
         contentLength: Long,
         repository: BrowserRepository?,
         isPrivate: Boolean,
+        downloadId: String = UUID.randomUUID().toString(),
         onProgressUpdate: (DownloadRecord) -> Unit = {},
     ): Result<DownloadRecord> = withContext(Dispatchers.IO) {
-        val downloadId = UUID.randomUUID().toString()
         var currentRecord = DownloadRecord(
             id = downloadId,
             fileName = fileName,
@@ -962,10 +1008,11 @@ object DownloadExecutor {
         if (isPrivate) {
             onProgressUpdate(currentRecord)
         } else {
-            repository?.upsertDownload(currentRecord)
+            repository?.upsertDownload(currentRecord, persistImmediately = true)
         }
 
         var privateTargetFile: File? = null
+        var createdPublicUri: Uri? = null
         try {
             // Fail closed if Gecko provided no stream; never fall back to DownloadManager for private tabs.
             val inputStream: InputStream = response.body
@@ -983,6 +1030,7 @@ object DownloadExecutor {
                 Triple(uri, stream, targetFile.name)
             } else {
                 val (uri, stream) = openDestinationStream(context, fileName, mimeType)
+                createdPublicUri = uri
                 Triple(uri, stream, fileName)
             }
 
@@ -1037,7 +1085,7 @@ object DownloadExecutor {
             if (isPrivate) {
                 onProgressUpdate(completed)
             } else {
-                repository?.upsertDownload(completed)
+                repository?.upsertDownload(completed, persistImmediately = true)
             }
             Result.success(completed)
         } catch (error: Throwable) {
@@ -1046,10 +1094,24 @@ object DownloadExecutor {
                 runCatching { privateTargetFile?.delete() }
                 // Do not repopulate in-memory private list when cancelled by closing the last private tab.
                 if (error !is CancellationException) {
-                    onProgressUpdate(currentRecord.copy(status = DownloadStatus.FAILED))
+                    onProgressUpdate(
+                        currentRecord.copy(
+                            status = DownloadStatus.FAILED,
+                            errorMessage = error.localizedMessage ?: "Download failed",
+                        ),
+                    )
                 }
             } else {
-                repository?.upsertDownload(currentRecord.copy(status = DownloadStatus.FAILED))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && createdPublicUri?.scheme == "content") {
+                    runCatching { context.applicationContext.contentResolver.delete(createdPublicUri, null, null) }
+                }
+                repository?.upsertDownload(
+                    currentRecord.copy(
+                        status = if (error is CancellationException) DownloadStatus.CANCELLED else DownloadStatus.FAILED,
+                        errorMessage = if (error is CancellationException) "" else (error.localizedMessage ?: "Download failed"),
+                    ),
+                    persistImmediately = true,
+                )
             }
             Result.failure(error)
         }
@@ -1089,8 +1151,15 @@ object DownloadExecutor {
             val resolver = context.contentResolver
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                 ?: error("Unable to create download entry")
-            val stream = resolver.openOutputStream(uri)
-                ?: error("Unable to open download output stream")
+            val stream = try {
+                resolver.openOutputStream(uri)
+            } catch (e: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw e
+            } ?: run {
+                runCatching { resolver.delete(uri, null, null) }
+                error("Unable to open download output stream")
+            }
             return uri to stream
         }
 

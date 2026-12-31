@@ -6,11 +6,13 @@ on:
       - 'v*'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-and-publish-release:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -64,10 +66,10 @@ jobs:
           if [ "$SRC_ALIAS" != "upload" ]; then
             keytool -changealias \
               -keystore "$UPLOAD_JKS" \
-              -storepass "$RELEASE_STORE_PASSWORD" \
+              -storepass:env RELEASE_STORE_PASSWORD \
               -alias "$SRC_ALIAS" \
               -destalias "upload" \
-              -keypass "$RELEASE_KEY_PASSWORD"
+              -keypass:env RELEASE_KEY_PASSWORD
           fi
           rm -f "$SRC_JKS"
           echo "keystore_path=$UPLOAD_JKS" >> "$GITHUB_OUTPUT"
@@ -78,6 +80,10 @@ jobs:
           STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: gradle testDebugUnitTest assembleRelease --no-daemon --stacktrace
+
+      - name: Clean up temporary release keystore
+        if: always()
+        run: rm -f "${{ runner.temp }}/release-orig.jks" "${{ runner.temp }}/release-upload.jks"
 
       - name: Verify signed Release APK
         id: verify
@@ -112,34 +118,30 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           APK="${{ steps.pkg.outputs.apk_path }}"
           SHA256="${{ steps.verify.outputs.apk_sha256 }}"
-          PRERELEASE_FLAG=""
-          # Mark release as Latest so GitHub displays it directly in the repository Releases sidebar.
-          LATEST_FLAG="--latest"
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG" "$APK" --repo "${{ github.repository }}" --clobber
           else
             NOTES_FILE="$(mktemp)"
             {
-              echo "### Zaswix Browser Alpha Release (${TAG})"
+              echo "### Zaswix Browser Release (${TAG})"
               echo ""
               echo 'Key-signed **Release APK** (`assembleRelease`) built cleanly by GitHub Actions after running `testDebugUnitTest`, `zipalign -c 4`, and `apksigner verify`.'
               echo ""
               echo "- **APK File**: \`${APK}\`"
               echo "- **SHA-256**: \`${SHA256}\`"
               echo ""
-              echo "#### What's Included"
-              echo '- **Mozilla Android Components (`161.0.1`) & GeckoView Engine**: Powered by Mozilla `browser-engine-gecko`, `browser-state`, `browser-toolbar`, `browser-menu2`, `feature-tabs`, `feature-downloads`, `feature-addons`, and `ui-tabcounter` sharing a single `GeckoRuntime`.'
-              echo '- **Firefox UI Mode (ON/OFF Toggle)**: Switch seamlessly between Zaswix floating UI and Firefox UI (`BrowserToolbar`, `BrowserMenuController`, `TabCounterToolbarButton`, `FirefoxStartPage`, `FirefoxTabsTraySheet`) in `Settings` or `Tools` without losing open tabs or active downloads.'
-              echo '- **YouTube & Media Downloader (`yt-dlp` + FFmpeg) + Unified Firefox Download Manager**: Preserved floating media download button, `DetectedMediaSheet`, HLS segment downloader, and `youtubedl-android` (`0.18.1`) with all downloads synced live into `BrowserStore.state.downloads` (`FirefoxDownloadsSheet`).'
-              echo '- **Modern Android Stack**: Built with JDK 21, Gradle 9.3.1, AGP 9.1.1, Kotlin 2.4.21, Jetpack Compose BOM `2026.12.00`, `compileSdk 37`, and `targetSdk 37` (`minSdk 26`, `arm64-v8a`).'
-              echo '- **Zaswix Splash, Media Controls, Backup & Extensions**: Preserved `LaunchSplashOverlay`, autoplay/background playback controls, `.zsbk` encrypted backup/restore, PDF export, Reader Mode, and WebExtensions support.'
+              echo "#### What's Changed"
+              echo '- **Background & Incognito Downloads Fixed**: Added `WAKE_LOCK` + `WifiLock`, notification Pause/Cancel controls, cold-restart `ensureLoaded()`, accurate HLS/yt-dlp pause sizes, and routed Incognito/private & `blob:`/`data:` downloads through `DownloadForegroundService` with a privacy-safe `VISIBILITY_SECRET` notification and working Cancel/Cleanup.'
+              echo '- **Security Hardening**: Removed `--no-check-certificates` from `yt-dlp`, enforced strict `http`/`https` & origin redirect cookie scoping (plus SSRF private-IP guards), added `FLAG_SECURE` in Incognito/Vault, gated Password Vault & password backup exports behind `BiometricPrompt`, hardened origin matching, `AdBlockPolicy` ordering, Reading Mode sanitizer, `CrashLogManager`, `IncomingIntentHelper`, `ExtensionManager` (HTTPS-only AMO + 50 MB cap), and `data_extraction_rules.xml`.'
+              echo '- **Fast Web Load & UI Polish**: Switched built-in extensions to `document_idle`, removed continuous Reading Mode reflow observers, restricted `webRequest` IPC types, gated idle `rememberInfiniteTransition` loops, cached visited URLs, debounced `TabStore` writes, guarded redundant extension delegate re-attachments, deferred WorkManager scheduling post-frame-1, fixed private omnibox suggestions consistency, and stacked bottom banners vertically.'
+              echo '- **Engine Stack**: Mozilla Android Components `162.0.2`, GeckoView `162.0`, `youtubedl-android` `0.18.0` (yt-dlp + FFmpeg), JDK 21, Gradle 9.3.1, AGP 9.1.1, Kotlin 2.4.21 (`compileSdk 37`, `minSdk 26`, `arm64-v8a`).'
               echo ""
-              echo '> **Note**: Signed with the Zaswix Browser release keystore (`CN=Zaswix`, `assembleRelease`). If upgrading from a previous debug build or a build signed with a different keystore, uninstall the older app first before installing this APK.'
+              echo '> **Note**: Signed with the Zaswix Browser release keystore (`assembleRelease`). If upgrading from a build signed with a different keystore, uninstall the older app first before installing this APK.'
             } > "$NOTES_FILE"
             gh release create "$TAG" "$APK" \
               --repo "${{ github.repository }}" \
-              $PRERELEASE_FLAG \
-              $LATEST_FLAG \
+              --latest \
               --title "Zaswix Browser ${TAG}" \
               --notes-file "$NOTES_FILE"
+            rm -f "$NOTES_FILE"
           fi

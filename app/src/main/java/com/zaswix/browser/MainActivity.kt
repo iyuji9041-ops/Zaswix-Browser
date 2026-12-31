@@ -57,8 +57,7 @@ class MainActivity : FragmentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
 
-        // Schedule 24-hour network-constrained extension auto-updates via WorkManager.
-        ExtensionUpdateWorker.schedulePeriodicUpdates(applicationContext)
+        // ExtensionUpdateWorker is scheduled after frame 1 inside BrowserViewModel.ensureStartupDataLoadedAsync().
 
         val launchedFromExternalLink = intent?.action == Intent.ACTION_VIEW ||
             intent?.action == Intent.ACTION_WEB_SEARCH ||

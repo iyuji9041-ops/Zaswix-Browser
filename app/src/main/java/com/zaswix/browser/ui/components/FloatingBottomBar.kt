@@ -105,17 +105,6 @@ fun BrowserPageProgressBar(
         label = "page_load_fraction",
     )
 
-    val shimmerTransition = rememberInfiniteTransition(label = "page_load_shimmer")
-    val shimmerPhase by shimmerTransition.animateFloat(
-        initialValue = -0.35f,
-        targetValue = 1.35f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1050, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "page_load_shimmer_phase",
-    )
-
     val trackColor = if (isFirefoxUi) Color(0xFF2E2D38) else Color(0xFF23232A)
     val fillColors = if (isFirefoxUi) {
         listOf(Color(0xFF9059FF), Color(0xFFFF984F))
@@ -128,6 +117,16 @@ fun BrowserPageProgressBar(
         enter = fadeIn(animationSpec = tween(100)),
         exit = fadeOut(animationSpec = tween(220)),
     ) {
+        val shimmerTransition = rememberInfiniteTransition(label = "page_load_shimmer")
+        val shimmerPhase by shimmerTransition.animateFloat(
+            initialValue = -0.35f,
+            targetValue = 1.35f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1050, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "page_load_shimmer_phase",
+        )
         Canvas(
             modifier = modifier
                 .fillMaxWidth()

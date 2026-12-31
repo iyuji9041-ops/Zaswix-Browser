@@ -253,6 +253,27 @@ fun BrowserScreen(
 
     // Encrypted backup export/import transient UI state (never persisted to disk)
     var showExportBackupDialog by remember { mutableStateOf(false) }
+
+    val shouldProtectScreen = activeTab?.isPrivate == true ||
+        uiState.activeModal == ActiveModal.PASSWORDS ||
+        showExportBackupDialog ||
+        pendingLoginSave != null ||
+        pendingLoginSelect != null
+    DisposableEffect(activity, shouldProtectScreen) {
+        val window = activity?.window
+        if (window != null) {
+            if (shouldProtectScreen) {
+                window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            } else {
+                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+        onDispose {
+            if (shouldProtectScreen && window != null) {
+                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+    }
     var pendingExportPassphrase by remember { mutableStateOf<String?>(null) }
     var pendingExportIncludePasswords by remember { mutableStateOf(true) }
     var pendingImportBackupUri by remember { mutableStateOf<android.net.Uri?>(null) }
@@ -630,7 +651,7 @@ fun BrowserScreen(
                     !uiState.isWebAppMode &&
                     isEditingUrl &&
                     omniboxSuggestions.isNotEmpty() &&
-                    (isFirefoxUi || activeTab?.isPrivate != true)
+                    activeTab?.isPrivate != true
                 if (showSuggestionsOverlay) {
                     Box(
                         modifier = Modifier
@@ -675,46 +696,45 @@ fun BrowserScreen(
                 }
 
                 if (!isFullScreen) {
-                    // Live in-app download progress banner for both normal (yt-dlp/HTTP) and private downloads
-                    val activeDownload = uiState.downloads.firstOrNull {
-                        it.status == DownloadStatus.DOWNLOADING
-                    }
-                    if (activeDownload != null && pendingPopup == null) {
-                        ActiveDownloadProgressBanner(
-                            record = activeDownload,
-                            onOpenDownloads = { viewModel.openModal(ActiveModal.DOWNLOADS) },
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(horizontal = 12.dp, vertical = 12.dp),
-                        )
-                    }
-
-                    // Popup Allow / Block banner anchored cleanly above the bottom viewport edge
-                    val popup = pendingPopup
-                    if (popup != null) {
-                        PopupBlockedBanner(
-                            request = popup,
-                            onAllow = { viewModel.promptDelegate.confirmPopup(allow = true) },
-                            onBlock = { viewModel.promptDelegate.confirmPopup(allow = false) },
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(horizontal = 12.dp, vertical = 12.dp),
-                        )
-                    }
-
-                    // Snackbar anchored cleanly above the bottom viewport edge
-                    SnackbarHost(
-                        hostState = snackbarHostState,
+                    // Stack download banner, popup banner, and snackbar vertically so they never overlap.
+                    Column(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                    ) { data ->
-                        Snackbar(
-                            snackbarData = data,
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            contentColor = MaterialTheme.colorScheme.onSurface,
-                            shape = MaterialTheme.shapes.medium,
-                        )
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        val activeDownload = uiState.downloads.firstOrNull {
+                            it.status == DownloadStatus.DOWNLOADING
+                        }
+                        if (activeDownload != null && pendingPopup == null) {
+                            ActiveDownloadProgressBanner(
+                                record = activeDownload,
+                                onOpenDownloads = { viewModel.openModal(ActiveModal.DOWNLOADS) },
+                            )
+                        }
+
+                        val popup = pendingPopup
+                        if (popup != null) {
+                            PopupBlockedBanner(
+                                request = popup,
+                                onAllow = { viewModel.promptDelegate.confirmPopup(allow = true) },
+                                onBlock = { viewModel.promptDelegate.confirmPopup(allow = false) },
+                            )
+                        }
+
+                        SnackbarHost(
+                            hostState = snackbarHostState,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        ) { data ->
+                            Snackbar(
+                                snackbarData = data,
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                shape = MaterialTheme.shapes.medium,
+                            )
+                        }
                     }
                 }
             }
@@ -984,7 +1004,26 @@ fun BrowserScreen(
                 onUpdateYtDlpExtractor = { viewModel.updateYtDlpExtractor() },
                 onExportEncryptedBackup = { showExportBackupDialog = true },
                 onImportEncryptedBackup = { encryptedBackupImportLauncher.launch(arrayOf("*/*")) },
-                onOpenPasswords = { viewModel.openModal(ActiveModal.PASSWORDS) },
+                onOpenPasswords = {
+                    BiometricAuthHelper.authenticateForAutofill(
+                        activity = activity as? FragmentActivity,
+                        title = context.getString(R.string.password_biometric_title),
+                        subtitle = context.getString(R.string.password_biometric_vault_subtitle),
+                        onAuthenticated = { viewModel.openModal(ActiveModal.PASSWORDS) },
+                        onDenied = { reason ->
+                            when (reason) {
+                                BiometricAuthDenyReason.USER_CANCELED -> Unit
+                                BiometricAuthDenyReason.NOT_ENROLLED -> viewModel.emitMessage(
+                                    context.getString(R.string.snackbar_password_auth_not_enrolled),
+                                )
+                                BiometricAuthDenyReason.NO_HARDWARE,
+                                BiometricAuthDenyReason.ERROR -> viewModel.emitMessage(
+                                    context.getString(R.string.snackbar_password_auth_failed),
+                                )
+                            }
+                        },
+                    )
+                },
                 onBrowseAmo = { viewModel.openAmoStore() },
                 onInstallExtension = { launchXpiPicker() },
                 onUninstallExtension = { viewModel.uninstallExtension(it) },
@@ -1398,12 +1437,36 @@ fun BrowserScreen(
                 pendingExportPassphrase = null
             },
             onConfirm = { passphrase, includePasswords ->
-                showExportBackupDialog = false
-                pendingExportPassphrase = passphrase
-                pendingExportIncludePasswords = includePasswords
-                val stamp = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US)
-                    .format(java.util.Date())
-                encryptedBackupExportLauncher.launch("zaswix-backup-$stamp.zsbk")
+                val launchExport = {
+                    showExportBackupDialog = false
+                    pendingExportPassphrase = passphrase
+                    pendingExportIncludePasswords = includePasswords
+                    val stamp = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US)
+                        .format(java.util.Date())
+                    encryptedBackupExportLauncher.launch("zaswix-backup-$stamp.zsbk")
+                }
+                if (includePasswords) {
+                    BiometricAuthHelper.authenticateForAutofill(
+                        activity = activity as? FragmentActivity,
+                        title = context.getString(R.string.password_biometric_title),
+                        subtitle = context.getString(R.string.password_biometric_vault_subtitle),
+                        onAuthenticated = launchExport,
+                        onDenied = { reason ->
+                            when (reason) {
+                                BiometricAuthDenyReason.USER_CANCELED -> Unit
+                                BiometricAuthDenyReason.NOT_ENROLLED -> viewModel.emitMessage(
+                                    context.getString(R.string.snackbar_password_auth_not_enrolled),
+                                )
+                                BiometricAuthDenyReason.NO_HARDWARE,
+                                BiometricAuthDenyReason.ERROR -> viewModel.emitMessage(
+                                    context.getString(R.string.snackbar_password_auth_failed),
+                                )
+                            }
+                        },
+                    )
+                } else {
+                    launchExport()
+                }
             },
         )
     }

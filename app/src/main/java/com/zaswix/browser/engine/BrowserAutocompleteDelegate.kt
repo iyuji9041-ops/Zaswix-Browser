@@ -22,17 +22,21 @@ class BrowserAutocompleteDelegate(
     override fun onLoginFetch(domain: String): GeckoResult<Array<Autocomplete.LoginEntry>> {
         val result = GeckoResult<Array<Autocomplete.LoginEntry>>()
         scope.launch {
-            val matches = vault.findMatchingLogins(domain)
-            val entries = matches.map { saved ->
-                Autocomplete.LoginEntry.Builder()
-                    .guid(saved.id)
-                    .origin(saved.origin)
-                    .formActionOrigin(saved.formActionOrigin)
-                    .httpRealm(saved.httpRealm)
-                    .username(saved.username)
-                    .password(saved.password)
-                    .build()
-            }.toTypedArray()
+            val entries = try {
+                val matches = vault.findMatchingLogins(domain)
+                matches.map { saved ->
+                    Autocomplete.LoginEntry.Builder()
+                        .guid(saved.id)
+                        .origin(saved.origin)
+                        .formActionOrigin(saved.formActionOrigin)
+                        .httpRealm(saved.httpRealm)
+                        .username(saved.username)
+                        .password(saved.password)
+                        .build()
+                }.toTypedArray()
+            } catch (_: Throwable) {
+                emptyArray()
+            }
             result.complete(entries)
         }
         return result

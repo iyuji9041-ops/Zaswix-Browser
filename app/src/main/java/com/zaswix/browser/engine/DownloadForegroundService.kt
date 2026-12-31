@@ -10,9 +10,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Environment
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.StatFs
 import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
@@ -41,42 +43,79 @@ import java.net.ConnectException
 import java.net.HttpURLConnection
 import java.net.SocketException
 import java.net.SocketTimeoutException
+import java.net.URI
 import java.net.URL
 import java.net.UnknownHostException
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * In-app foreground download service for normal (non-private) tabs.
- * Replaces Android's system DownloadManager so downloads support true HTTP Range pause/resume,
- * cancel, retry, foreground progress notifications, cookie/User-Agent/Referer forwarding,
- * and clear storage/network error diagnostics.
- *
- * Private tabs NEVER invoke this service — they stream directly to filesDir/private_downloads
- * inside DownloadExecutor without notifications or disk history.
+ * In-app foreground download service for downloads that must survive backgrounding and screen-off.
+ * - Normal HTTP/HTTPS downloads support true HTTP Range pause/resume, cancel, retry, foreground
+ *   progress notifications with Pause/Cancel actions, cookie/User-Agent/Referer forwarding, and
+ *   clear storage/network error diagnostics.
+ * - Private/incognito downloads (and non-HTTP blob:/data: streams) can run inside this service via
+ *   [runBackgroundTask] so they keep running in background with a WakeLock/WifiLock while showing
+ *   only a generic privacy-safe notification (zero filename, URL, or disk history written).
  */
 class DownloadForegroundService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val activeTaskJobs = ConcurrentHashMap<String, Job>()
     private val pausedIds = ConcurrentHashMap.newKeySet<String>()
     private val timeoutPausedIds = ConcurrentHashMap.newKeySet<String>()
     private val cancelledIds = ConcurrentHashMap.newKeySet<String>()
 
     private lateinit var repository: BrowserRepository
     private lateinit var notificationManager: NotificationManager
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         repository = BrowserRepository.getInstance(applicationContext)
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val powerManager = applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        wakeLock = powerManager?.newWakeLock(
+            PowerManager.PARTIAL_WAKE_LOCK,
+            "ZaswixBrowser:DownloadWakeLock",
+        )?.apply {
+            setReferenceCounted(false)
+        }
+        val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        @Suppress("DEPRECATION")
+        val wifiMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+        } else {
+            WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        }
+        wifiLock = wifiManager?.createWifiLock(wifiMode, "ZaswixBrowser:DownloadWifiLock")?.apply {
+            setReferenceCounted(false)
+        }
         ensureNotificationChannel()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        if (intent == null) {
+            stopIfIdle()
+            return START_NOT_STICKY
+        }
+        when (intent.action) {
             ACTION_START_OR_RESUME -> {
                 val id = intent.getStringExtra(EXTRA_DOWNLOAD_ID) ?: return START_NOT_STICKY
                 startOrResumeId(id)
+            }
+
+            ACTION_RUN_TASK -> {
+                val id = intent.getStringExtra(EXTRA_DOWNLOAD_ID) ?: return START_NOT_STICKY
+                val task = pendingTasks.remove(id)
+                if (task == null) {
+                    stopIfIdle()
+                    return START_NOT_STICKY
+                }
+                startBackgroundTask(id, task)
             }
 
             ACTION_RESUME_TIMED_OUT -> {
@@ -91,62 +130,110 @@ class DownloadForegroundService : Service() {
 
             ACTION_PAUSE -> {
                 val id = intent.getStringExtra(EXTRA_DOWNLOAD_ID) ?: return START_NOT_STICKY
-                pausedIds.add(id)
-                timeoutPausedIds.remove(id)
-                YtDlpMediaEngine.cancelProcess(id)
-                activeJobs.remove(id)?.cancel()
-                activeDownloadIds.remove(id)
-                serviceScope.launch {
-                    val existing = repository.downloads.value.firstOrNull { it.id == id }
-                    if (existing != null && existing.status == DownloadStatus.DOWNLOADING) {
-                        val bytesOnDisk = existing.tempFilePath
-                            .takeIf { it.isNotBlank() }
-                            ?.let { File(it) }
-                            ?.takeIf { it.exists() }
-                            ?.length()
-                            ?: existing.bytesDownloaded
-                        repository.upsertDownload(
-                            existing.copy(
-                                bytesDownloaded = bytesOnDisk,
-                                status = DownloadStatus.PAUSED,
-                                errorMessage = "",
-                            ),
-                            persistImmediately = true,
-                        )
-                    }
-                    repository.flushDownloads()
-                    stopIfIdle()
-                }
+                handlePauseAction(id)
             }
 
             ACTION_CANCEL -> {
                 val id = intent.getStringExtra(EXTRA_DOWNLOAD_ID) ?: return START_NOT_STICKY
-                cancelledIds.add(id)
-                pausedIds.remove(id)
-                timeoutPausedIds.remove(id)
-                YtDlpMediaEngine.cancelProcess(id)
-                activeJobs.remove(id)?.cancel()
-                activeDownloadIds.remove(id)
-                ephemeralCookies.remove(id)
-                serviceScope.launch {
-                    val existing = repository.downloads.value.firstOrNull { it.id == id }
-                    if (existing != null) {
-                        deleteStagingFile(existing.tempFilePath)
-                        repository.upsertDownload(
-                            existing.copy(
-                                tempFilePath = "",
-                                status = DownloadStatus.CANCELLED,
-                                errorMessage = "",
-                            ),
-                            persistImmediately = true,
-                        )
-                    }
-                    repository.flushDownloads()
-                    stopIfIdle()
-                }
+                handleCancelAction(id)
             }
         }
         return START_NOT_STICKY
+    }
+
+    private fun handlePauseAction(id: String) {
+        pausedIds.add(id)
+        timeoutPausedIds.remove(id)
+        YtDlpMediaEngine.cancelProcess(id)
+        activeJobs.remove(id)?.cancel()
+        activeDownloadIds.remove(id)
+        serviceScope.launch {
+            repository.ensureLoaded()
+            val existing = repository.downloads.value.firstOrNull { it.id == id }
+            if (existing != null && existing.status == DownloadStatus.DOWNLOADING) {
+                val bytesOnDisk = existing.tempFilePath
+                    .takeIf { it.isNotBlank() }
+                    ?.let { File(it) }
+                    ?.takeIf { it.exists() && isInsideStagingDir(it) }
+                    ?.let { stagingLength(it) }
+                    ?: existing.bytesDownloaded
+                repository.upsertDownload(
+                    existing.copy(
+                        bytesDownloaded = bytesOnDisk,
+                        status = DownloadStatus.PAUSED,
+                        errorMessage = "",
+                    ),
+                    persistImmediately = true,
+                )
+            }
+            repository.flushDownloads()
+            stopIfIdle()
+        }
+    }
+
+    private fun handleCancelAction(id: String) {
+        cancelledIds.add(id)
+        pausedIds.remove(id)
+        timeoutPausedIds.remove(id)
+        pendingTasks.remove(id)?.onCancel?.invoke()
+        YtDlpMediaEngine.cancelProcess(id)
+        activeJobs.remove(id)?.cancel()
+        val taskJob = activeTaskJobs.remove(id)
+        taskJob?.cancel()
+        activeTaskMeta.remove(id)?.onCancel?.invoke()
+        activeDownloadIds.remove(id)
+        ephemeralCookies.remove(id)
+        serviceScope.launch {
+            repository.ensureLoaded()
+            val existing = repository.downloads.value.firstOrNull { it.id == id }
+            if (existing != null) {
+                deleteStagingFile(existing.tempFilePath)
+                repository.upsertDownload(
+                    existing.copy(
+                        tempFilePath = "",
+                        status = DownloadStatus.CANCELLED,
+                        errorMessage = "",
+                    ),
+                    persistImmediately = true,
+                )
+            }
+            repository.flushDownloads()
+            stopIfIdle()
+        }
+    }
+
+    private fun startBackgroundTask(id: String, task: BackgroundTask) {
+        if (activeTaskJobs[id]?.isActive == true) return
+        acquireLocks()
+        activeDownloadIds.add(id)
+        activeTaskMeta[id] = task
+        promoteToForeground(
+            if (task.isPrivate) {
+                buildPrivateProgressNotification(cancelTaskId = id)
+            } else {
+                buildProgressNotification(
+                    title = task.notificationTitle.ifBlank { getString(R.string.downloads_title) },
+                    progressPercent = -1,
+                    activeCount = totalActiveCount().coerceAtLeast(1),
+                    downloadId = id,
+                    allowPause = false,
+                )
+            },
+        )
+        val job = serviceScope.launch {
+            try {
+                task.block()
+            } catch (_: CancellationException) {
+                task.onCancel?.invoke()
+            } finally {
+                activeTaskJobs.remove(id)
+                activeTaskMeta.remove(id)
+                activeDownloadIds.remove(id)
+                updateNotificationAfterChange()
+                stopIfIdle()
+            }
+        }
+        activeTaskJobs[id] = job
     }
 
     private fun startOrResumeId(id: String) {
@@ -154,12 +241,14 @@ class DownloadForegroundService : Service() {
         timeoutPausedIds.remove(id)
         cancelledIds.remove(id)
         notificationManager.cancel(NOTIFICATION_ID_TIMEOUT)
+        acquireLocks()
         promoteToForeground(
             buildProgressNotification(
                 title = repository.downloads.value.firstOrNull { it.id == id }?.fileName
                     ?: getString(R.string.downloads_title),
                 progressPercent = -1,
-                activeCount = (activeJobs.size + 1).coerceAtLeast(1),
+                activeCount = totalActiveCount() + 1,
+                downloadId = id,
             ),
         )
         launchDownloadJob(id)
@@ -170,7 +259,8 @@ class DownloadForegroundService : Service() {
             super.onTimeout(startId, fgsType)
         }
         // Android 15 enforces a dataSync foreground service execution limit; pause all active
-        // downloads cleanly, notify with a Resume action, and stopSelf() to avoid a system crash.
+        // downloads cleanly, cancel native yt-dlp/FFmpeg subprocesses, notify with a Resume action,
+        // and stopSelf() to avoid a system crash.
         handleSystemTimeout()
     }
 
@@ -185,7 +275,16 @@ class DownloadForegroundService : Service() {
             pausedIds.remove(id)
             cancelledIds.remove(id)
             timeoutPausedIds.add(id)
+            YtDlpMediaEngine.cancelProcess(id)
             activeJobs.remove(id)?.cancel()
+            activeDownloadIds.remove(id)
+        }
+
+        // Cancel ephemeral/private tasks cleanly so no yt-dlp subprocess leaks past timeout.
+        activeTaskJobs.keys.toList().forEach { id ->
+            YtDlpMediaEngine.cancelProcess(id)
+            activeTaskJobs.remove(id)?.cancel()
+            activeTaskMeta.remove(id)?.onCancel?.invoke()
             activeDownloadIds.remove(id)
         }
 
@@ -200,7 +299,9 @@ class DownloadForegroundService : Service() {
                         pausedNames.add(record.fileName)
                         val bytesOnDisk = record.tempFilePath
                             .takeIf { it.isNotBlank() }
-                            ?.let { stagingLength(File(it)) }
+                            ?.let { File(it) }
+                            ?.takeIf { it.exists() && isInsideStagingDir(it) }
+                            ?.let { stagingLength(it) }
                             ?.takeIf { it > 0L }
                             ?: record.bytesDownloaded
                         repository.upsertDownload(
@@ -220,6 +321,7 @@ class DownloadForegroundService : Service() {
         if (timedOutIds.isNotEmpty()) {
             postTimeoutNotification(timedOutIds, pausedNames, timeoutMessage)
         }
+        releaseLocks()
         stopForegroundCompat()
         stopSelf()
     }
@@ -227,9 +329,23 @@ class DownloadForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        activeJobs.keys.forEach { activeDownloadIds.remove(it) }
+        if (activeInstance === this) {
+            activeInstance = null
+        }
+        activeJobs.keys.toList().forEach { id ->
+            YtDlpMediaEngine.cancelProcess(id)
+            activeDownloadIds.remove(id)
+        }
         activeJobs.values.forEach { it.cancel() }
         activeJobs.clear()
+        activeTaskJobs.keys.toList().forEach { id ->
+            YtDlpMediaEngine.cancelProcess(id)
+            activeTaskMeta.remove(id)?.onCancel?.invoke()
+            activeDownloadIds.remove(id)
+        }
+        activeTaskJobs.values.forEach { it.cancel() }
+        activeTaskJobs.clear()
+        releaseLocks()
         // Flush any throttled in-memory progress before tearing down the service scope.
         runCatching {
             runBlocking(Dispatchers.IO) {
@@ -247,6 +363,8 @@ class DownloadForegroundService : Service() {
         activeDownloadIds.add(downloadId)
 
         val job = serviceScope.launch {
+            // Hydrate persisted records if the process was restarted (e.g. Resume from notification).
+            repository.ensureLoaded()
             val initialRecord = repository.downloads.value.firstOrNull { it.id == downloadId }
             if (initialRecord == null || initialRecord.isPrivate) {
                 activeJobs.remove(downloadId)
@@ -258,14 +376,14 @@ class DownloadForegroundService : Service() {
             val stagingDir = File(applicationContext.filesDir, STAGING_DIR).apply { mkdirs() }
             val isHls = initialRecord.streamType == "hls"
             val isYtDlp = initialRecord.streamType == "ytdlp"
-            val partFile = if (initialRecord.tempFilePath.isNotBlank()) {
-                File(initialRecord.tempFilePath)
-            } else if (isHls) {
-                File(stagingDir, "hls_${initialRecord.id}")
-            } else if (isYtDlp) {
-                File(stagingDir, "ytdlp_${initialRecord.id}")
-            } else {
-                File(stagingDir, "${initialRecord.id}.part")
+            val candidateFile = initialRecord.tempFilePath
+                .takeIf { it.isNotBlank() }
+                ?.let { File(it) }
+                ?.takeIf { isPathInsideDir(stagingDir, it) }
+            val partFile = candidateFile ?: when {
+                isHls -> File(stagingDir, "hls_${initialRecord.id}")
+                isYtDlp -> File(stagingDir, "ytdlp_${initialRecord.id}")
+                else -> File(stagingDir, "${initialRecord.id}.part")
             }
 
             var currentRecord = initialRecord.copy(
@@ -323,7 +441,8 @@ class DownloadForegroundService : Service() {
                                     buildProgressNotification(
                                         title = currentRecord.fileName,
                                         progressPercent = percent,
-                                        activeCount = activeJobs.size.coerceAtLeast(1),
+                                        activeCount = totalActiveCount().coerceAtLeast(1),
+                                        downloadId = downloadId,
                                     ),
                                 )
                             }
@@ -397,10 +516,11 @@ class DownloadForegroundService : Service() {
                                     buildProgressNotification(
                                         title = currentRecord.fileName,
                                         progressPercent = update.percent,
-                                        activeCount = activeJobs.size.coerceAtLeast(1),
+                                        activeCount = totalActiveCount().coerceAtLeast(1),
                                         speedLabel = update.speedLabel,
                                         etaSeconds = update.etaSeconds,
                                         stageLabel = update.stageLabel,
+                                        downloadId = downloadId,
                                     ),
                                 )
                             }
@@ -461,7 +581,12 @@ class DownloadForegroundService : Service() {
                     isDownloadComplete(existingBytes, currentRecord.totalBytes)
                 ) {
                     // Server reports range not satisfiable because we already have the complete file.
-                    val finalUri = publishCompletedFile(partFile, currentRecord.fileName, currentRecord.mimeType)
+                    val finalUri = publishCompletedFile(
+                        partFile = partFile,
+                        fileName = currentRecord.fileName,
+                        mimeType = currentRecord.mimeType,
+                        relativeSubdir = currentRecord.relativeSubdir,
+                    )
                     val done = currentRecord.copy(
                         contentUri = finalUri.toString(),
                         tempFilePath = "",
@@ -562,7 +687,8 @@ class DownloadForegroundService : Service() {
                                     buildProgressNotification(
                                         title = currentRecord.fileName,
                                         progressPercent = percent,
-                                        activeCount = activeJobs.size.coerceAtLeast(1),
+                                        activeCount = totalActiveCount().coerceAtLeast(1),
+                                        downloadId = downloadId,
                                     ),
                                 )
                             }
@@ -644,6 +770,7 @@ class DownloadForegroundService : Service() {
                 runCatching { connection?.disconnect() }
                 activeJobs.remove(downloadId)
                 activeDownloadIds.remove(downloadId)
+                updateNotificationAfterChange()
                 stopIfIdle()
             }
         }
@@ -666,6 +793,7 @@ class DownloadForegroundService : Service() {
         lastModified: String,
     ): OpenedHttp {
         var currentUrl = initialUrl
+        var allowSensitiveHeaders = true
         repeat(MAX_REDIRECTS) {
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
@@ -675,8 +803,10 @@ class DownloadForegroundService : Service() {
                 // Content-Length or misalign byte offsets during Range resumes.
                 setRequestProperty("Accept-Encoding", "identity")
                 if (userAgent.isNotBlank()) setRequestProperty("User-Agent", userAgent)
-                if (!cookie.isNullOrBlank()) setRequestProperty("Cookie", cookie)
-                if (referer.isNotBlank()) setRequestProperty("Referer", referer)
+                if (allowSensitiveHeaders) {
+                    if (!cookie.isNullOrBlank()) setRequestProperty("Cookie", cookie)
+                    if (referer.isNotBlank()) setRequestProperty("Referer", referer)
+                }
                 if (existingBytes > 0L) {
                     // Request remaining byte range so paused downloads resume without re-downloading.
                     setRequestProperty("Range", "bytes=$existingBytes-")
@@ -690,7 +820,15 @@ class DownloadForegroundService : Service() {
                 val location = conn.getHeaderField("Location")?.trim()
                 conn.disconnect()
                 if (location.isNullOrEmpty()) return OpenedHttp(conn, code)
-                currentUrl = URL(URL(currentUrl), location).toString()
+                val nextUrl = URL(URL(currentUrl), location).toString()
+                val nextScheme = runCatching { URI(nextUrl).scheme?.lowercase(Locale.US) }.getOrNull()
+                if (nextScheme != "http" && nextScheme != "https") {
+                    throw IOException("Unsupported redirect scheme")
+                }
+                if (!shouldKeepSensitiveHeaders(initialUrl, nextUrl)) {
+                    allowSensitiveHeaders = false
+                }
+                currentUrl = nextUrl
             } else {
                 return OpenedHttp(conn, code)
             }
@@ -735,7 +873,12 @@ class DownloadForegroundService : Service() {
         relativeSubdir: String = "",
     ): Uri {
         val resolvedMime = mimeType.ifBlank { "application/octet-stream" }
-        val cleanSubdir = relativeSubdir.trim().trim('/')
+        val cleanSubdir = relativeSubdir
+            .replace('\\', '/')
+            .split('/')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != "." && it != ".." }
+            .joinToString("/")
         val finalUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, fileName)
@@ -803,9 +946,17 @@ class DownloadForegroundService : Service() {
         return candidate
     }
 
+    private fun isInsideStagingDir(target: File): Boolean {
+        val stagingDir = File(applicationContext.filesDir, STAGING_DIR)
+        return isPathInsideDir(stagingDir, target)
+    }
+
     private fun deleteStagingFile(path: String) {
         if (path.isNotBlank()) {
-            runCatching { File(path).deleteRecursively() }
+            val target = File(path)
+            if (isInsideStagingDir(target)) {
+                runCatching { target.deleteRecursively() }
+            }
         }
     }
 
@@ -824,6 +975,68 @@ class DownloadForegroundService : Service() {
         return "$base.$newExt"
     }
 
+    private fun totalActiveCount(): Int = activeJobs.size + activeTaskJobs.size
+
+    private fun acquireLocks() {
+        runCatching {
+            if (wakeLock?.isHeld != true) {
+                wakeLock?.acquire(WAKE_LOCK_TIMEOUT_MS)
+            }
+        }
+        runCatching {
+            if (wifiLock?.isHeld != true) {
+                wifiLock?.acquire()
+            }
+        }
+    }
+
+    private fun releaseLocks() {
+        runCatching {
+            if (wakeLock?.isHeld == true) {
+                wakeLock?.release()
+            }
+        }
+        runCatching {
+            if (wifiLock?.isHeld == true) {
+                wifiLock?.release()
+            }
+        }
+    }
+
+    private fun updateNotificationAfterChange() {
+        val remainingNormal = activeJobs.keys.firstOrNull()
+        if (remainingNormal != null) {
+            val title = repository.downloads.value.firstOrNull { it.id == remainingNormal }?.fileName
+                ?: getString(R.string.downloads_title)
+            notificationManager.notify(
+                NOTIFICATION_ID_PROGRESS,
+                buildProgressNotification(
+                    title = title,
+                    progressPercent = -1,
+                    activeCount = totalActiveCount().coerceAtLeast(1),
+                    downloadId = remainingNormal,
+                ),
+            )
+            return
+        }
+        val remainingTaskId = activeTaskJobs.keys.firstOrNull() ?: return
+        val task = activeTaskMeta[remainingTaskId] ?: return
+        notificationManager.notify(
+            NOTIFICATION_ID_PROGRESS,
+            if (task.isPrivate) {
+                buildPrivateProgressNotification(cancelTaskId = remainingTaskId)
+            } else {
+                buildProgressNotification(
+                    title = task.notificationTitle.ifBlank { getString(R.string.downloads_title) },
+                    progressPercent = -1,
+                    activeCount = totalActiveCount().coerceAtLeast(1),
+                    downloadId = remainingTaskId,
+                    allowPause = false,
+                )
+            },
+        )
+    }
+
     private fun stopForegroundCompat() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -834,7 +1047,8 @@ class DownloadForegroundService : Service() {
     }
 
     private fun stopIfIdle() {
-        if (activeJobs.isEmpty()) {
+        if (activeJobs.isEmpty() && activeTaskJobs.isEmpty() && pendingTasks.isEmpty()) {
+            releaseLocks()
             stopForegroundCompat()
             stopSelf()
         }
@@ -865,6 +1079,44 @@ class DownloadForegroundService : Service() {
         }
     }
 
+    private fun buildPrivateProgressNotification(cancelTaskId: String? = null): Notification {
+        val openAppIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle(getString(R.string.download_notif_private_title))
+            .setContentText(getString(R.string.download_notif_private_text))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .setContentIntent(openAppIntent)
+            .setProgress(0, 0, true)
+        if (!cancelTaskId.isNullOrBlank()) {
+            val cancelIntent = Intent(this, DownloadForegroundService::class.java).apply {
+                action = ACTION_CANCEL
+                putExtra(EXTRA_DOWNLOAD_ID, cancelTaskId)
+            }
+            val cancelPi = PendingIntent.getService(
+                this,
+                (cancelTaskId.hashCode() and 0x3FFF) + 4000,
+                cancelIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            builder.addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                getString(R.string.download_action_cancel),
+                cancelPi,
+            )
+        }
+        return builder.build()
+    }
+
     private fun buildProgressNotification(
         title: String,
         progressPercent: Int,
@@ -872,6 +1124,8 @@ class DownloadForegroundService : Service() {
         speedLabel: String = "",
         etaSeconds: Long = -1L,
         stageLabel: String = "",
+        downloadId: String? = null,
+        allowPause: Boolean = true,
     ): Notification {
         val openAppIntent = PendingIntent.getActivity(
             this,
@@ -894,7 +1148,7 @@ class DownloadForegroundService : Service() {
             }
             if (parts.isNotEmpty()) parts.joinToString(" • ") else getString(R.string.downloads_status_running)
         }
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(title)
             .setContentText(subtitle)
@@ -902,7 +1156,42 @@ class DownloadForegroundService : Service() {
             .setOnlyAlertOnce(true)
             .setContentIntent(openAppIntent)
             .setProgress(100, progressPercent.coerceAtLeast(0), progressPercent < 0)
-            .build()
+
+        if (activeCount <= 1 && !downloadId.isNullOrBlank()) {
+            if (allowPause) {
+                val pauseIntent = Intent(this, DownloadForegroundService::class.java).apply {
+                    action = ACTION_PAUSE
+                    putExtra(EXTRA_DOWNLOAD_ID, downloadId)
+                }
+                val pausePi = PendingIntent.getService(
+                    this,
+                    (downloadId.hashCode() and 0x3FFF) + 1000,
+                    pauseIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                builder.addAction(
+                    android.R.drawable.ic_media_pause,
+                    getString(R.string.download_action_pause),
+                    pausePi,
+                )
+            }
+            val cancelIntent = Intent(this, DownloadForegroundService::class.java).apply {
+                action = ACTION_CANCEL
+                putExtra(EXTRA_DOWNLOAD_ID, downloadId)
+            }
+            val cancelPi = PendingIntent.getService(
+                this,
+                (downloadId.hashCode() and 0x3FFF) + 3000,
+                cancelIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            builder.addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                getString(R.string.download_action_cancel),
+                cancelPi,
+            )
+        }
+        return builder.build()
     }
 
     private fun formatEtaShort(seconds: Long): String {
@@ -991,6 +1280,13 @@ class DownloadForegroundService : Service() {
 
     private class SignInRequiredException(message: String) : IOException(message)
 
+    private data class BackgroundTask(
+        val isPrivate: Boolean,
+        val notificationTitle: String,
+        val onCancel: (() -> Unit)?,
+        val block: suspend () -> Unit,
+    )
+
     companion object {
         private const val CHANNEL_ID = "zaswix_downloads_channel"
         private const val NOTIFICATION_ID_PROGRESS = 1042
@@ -1000,8 +1296,10 @@ class DownloadForegroundService : Service() {
         private const val UI_EMIT_INTERVAL_MS = 180L
         private const val NOTIF_EMIT_INTERVAL_MS = 500L
         private const val MIN_FREE_SPACE_BUFFER_BYTES = 8L * 1024L * 1024L
+        private const val WAKE_LOCK_TIMEOUT_MS = 6L * 60L * 60L * 1000L
 
         private const val ACTION_START_OR_RESUME = "com.zaswix.browser.action.DOWNLOAD_START"
+        private const val ACTION_RUN_TASK = "com.zaswix.browser.action.DOWNLOAD_RUN_TASK"
         private const val ACTION_RESUME_TIMED_OUT = "com.zaswix.browser.action.DOWNLOAD_RESUME_TIMED_OUT"
         private const val ACTION_PAUSE = "com.zaswix.browser.action.DOWNLOAD_PAUSE"
         private const val ACTION_CANCEL = "com.zaswix.browser.action.DOWNLOAD_CANCEL"
@@ -1011,6 +1309,11 @@ class DownloadForegroundService : Service() {
         // Kept strictly in memory so session cookies are never written to disk in zaswix_downloads.json.
         private val ephemeralCookies = ConcurrentHashMap<String, String>()
         private val activeDownloadIds = ConcurrentHashMap.newKeySet<String>()
+        private val pendingTasks = ConcurrentHashMap<String, BackgroundTask>()
+        private val activeTaskMeta = ConcurrentHashMap<String, BackgroundTask>()
+
+        @Volatile
+        private var activeInstance: DownloadForegroundService? = null
 
         @Volatile
         private var cookieBridgeFetcher: (suspend (String) -> String?)? = null
@@ -1020,6 +1323,31 @@ class DownloadForegroundService : Service() {
         }
 
         fun isDownloadActive(id: String): Boolean = activeDownloadIds.contains(id)
+
+        internal fun isPathInsideDir(baseDir: File, target: File): Boolean {
+            return runCatching {
+                val basePath = baseDir.canonicalPath
+                val targetPath = target.canonicalPath
+                targetPath.startsWith(basePath + File.separator)
+            }.getOrDefault(false)
+        }
+
+        /**
+         * Returns true only when [nextUrl] shares the exact origin (scheme, host, port) of
+         * [initialUrl] and does not downgrade HTTPS to HTTP. Used before forwarding Cookie/Referer.
+         */
+        internal fun shouldKeepSensitiveHeaders(initialUrl: String, nextUrl: String): Boolean {
+            val from = runCatching { URI(initialUrl) }.getOrNull() ?: return false
+            val to = runCatching { URI(nextUrl) }.getOrNull() ?: return false
+            val fromScheme = from.scheme?.lowercase(Locale.US) ?: return false
+            val toScheme = to.scheme?.lowercase(Locale.US) ?: return false
+            if (fromScheme == "https" && toScheme != "https") return false
+            val fromHost = from.host?.lowercase(Locale.US) ?: return false
+            val toHost = to.host?.lowercase(Locale.US) ?: return false
+            val fromPort = if (from.port > 0) from.port else if (fromScheme == "https") 443 else 80
+            val toPort = if (to.port > 0) to.port else if (toScheme == "https") 443 else 80
+            return fromScheme == toScheme && fromHost == toHost && fromPort == toPort
+        }
 
         /**
          * Verifies staged part file integrity before publishing: if the server supplied a positive
@@ -1046,35 +1374,84 @@ class DownloadForegroundService : Service() {
             return lastModified?.trim()?.takeIf { it.isNotEmpty() }
         }
 
+        /**
+         * Runs an ephemeral download task (e.g. Incognito/private download or blob:/data: stream)
+         * inside the foreground service so it continues in background with WakeLock + WifiLock.
+         * Returns true if handed off to the service, false if Android blocked foreground start.
+         */
+        fun runBackgroundTask(
+            context: Context,
+            taskId: String,
+            isPrivate: Boolean,
+            notificationTitle: String = "",
+            onCancel: (() -> Unit)? = null,
+            block: suspend () -> Unit,
+        ): Boolean {
+            val task = BackgroundTask(
+                isPrivate = isPrivate,
+                notificationTitle = notificationTitle,
+                onCancel = onCancel,
+                block = block,
+            )
+            pendingTasks[taskId] = task
+            val intent = Intent(context.applicationContext, DownloadForegroundService::class.java).apply {
+                action = ACTION_RUN_TASK
+                putExtra(EXTRA_DOWNLOAD_ID, taskId)
+            }
+            val started = runCatching {
+                ContextCompat.startForegroundService(context.applicationContext, intent)
+                true
+            }.getOrDefault(false)
+            if (!started) {
+                pendingTasks.remove(taskId)
+            }
+            return started
+        }
+
         fun startOrResume(
             context: Context,
             downloadId: String,
             cookie: String? = null,
-        ) {
+        ): Boolean {
             if (!cookie.isNullOrBlank()) {
                 ephemeralCookies[downloadId] = cookie
             }
-            val intent = Intent(context, DownloadForegroundService::class.java).apply {
+            val intent = Intent(context.applicationContext, DownloadForegroundService::class.java).apply {
                 action = ACTION_START_OR_RESUME
                 putExtra(EXTRA_DOWNLOAD_ID, downloadId)
             }
-            ContextCompat.startForegroundService(context, intent)
+            return runCatching {
+                ContextCompat.startForegroundService(context.applicationContext, intent)
+                true
+            }.getOrDefault(false)
         }
 
         fun pause(context: Context, downloadId: String) {
-            val intent = Intent(context, DownloadForegroundService::class.java).apply {
+            val live = activeInstance
+            if (live != null) {
+                live.handlePauseAction(downloadId)
+                return
+            }
+            val intent = Intent(context.applicationContext, DownloadForegroundService::class.java).apply {
                 action = ACTION_PAUSE
                 putExtra(EXTRA_DOWNLOAD_ID, downloadId)
             }
-            runCatching { context.startService(intent) }
+            runCatching { context.applicationContext.startService(intent) }
         }
 
         fun cancel(context: Context, downloadId: String) {
-            val intent = Intent(context, DownloadForegroundService::class.java).apply {
+            val live = activeInstance
+            if (live != null) {
+                live.handleCancelAction(downloadId)
+                return
+            }
+            pendingTasks.remove(downloadId)?.onCancel?.invoke()
+            YtDlpMediaEngine.cancelProcess(downloadId)
+            val intent = Intent(context.applicationContext, DownloadForegroundService::class.java).apply {
                 action = ACTION_CANCEL
                 putExtra(EXTRA_DOWNLOAD_ID, downloadId)
             }
-            runCatching { context.startService(intent) }
+            runCatching { context.applicationContext.startService(intent) }
         }
     }
 }

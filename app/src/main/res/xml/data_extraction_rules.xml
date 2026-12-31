@@ -5,15 +5,25 @@
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <exclude domain="file" path="zaswix_vault.enc" />
+        <exclude domain="file" path="zaswix_vault.enc.bak" />
+        <exclude domain="file" path="zaswix_vault.enc.bak2" />
+        <exclude domain="file" path="zaswix_history.json" />
+        <exclude domain="file" path="zaswix_downloads.json" />
+        <exclude domain="file" path="zaswix_tabs.json" />
+        <exclude domain="file" path="private_downloads" />
+        <exclude domain="file" path="active_downloads" />
+        <exclude domain="file" path="crash_logs" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <exclude domain="file" path="zaswix_vault.enc" />
+        <exclude domain="file" path="zaswix_vault.enc.bak" />
+        <exclude domain="file" path="zaswix_vault.enc.bak2" />
+        <exclude domain="file" path="zaswix_history.json" />
+        <exclude domain="file" path="zaswix_downloads.json" />
+        <exclude domain="file" path="zaswix_tabs.json" />
+        <exclude domain="file" path="private_downloads" />
+        <exclude domain="file" path="active_downloads" />
+        <exclude domain="file" path="crash_logs" />
     </device-transfer>
-    -->
 </data-extraction-rules>

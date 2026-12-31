@@ -158,12 +158,37 @@
     return false;
   }
 
+  const MULTI_PART_SUFFIXES = new Set([
+    "co.uk", "org.uk", "gov.uk", "ac.uk", "co.in", "net.in", "org.in", "gov.in",
+    "com.au", "net.au", "org.au", "co.jp", "ne.jp", "or.jp", "com.br", "co.nz",
+    "github.io", "gitlab.io", "pages.dev", "vercel.app", "netlify.app", "appspot.com",
+    "cloudfront.net", "azurewebsites.net", "herokuapp.com", "blogspot.com", "wordpress.com"
+  ]);
+
+  function registrableRoot(host) {
+    const parts = host.split(".").filter(Boolean);
+    if (parts.length <= 2) return parts.join(".");
+    const lastTwo = parts.slice(-2).join(".");
+    return (MULTI_PART_SUFFIXES.has(lastTwo) && parts.length >= 3)
+      ? parts.slice(-3).join(".")
+      : lastTwo;
+  }
+
   function sameRootSite(hostA, hostB) {
     if (!hostA || !hostB) return false;
     if (hostA === hostB) return true;
-    const rootA = hostA.split(".").slice(-2).join(".");
-    const rootB = hostB.split(".").slice(-2).join(".");
+    const rootA = registrableRoot(hostA);
+    const rootB = registrableRoot(hostB);
     return Boolean(rootA && rootA === rootB);
+  }
+
+  if (browser.tabs && browser.tabs.onRemoved) {
+    browser.tabs.onRemoved.addListener((tabId) => {
+      const prefix = `${tabId}|`;
+      for (const key of sentMediaCache.keys()) {
+        if (key.startsWith(prefix)) sentMediaCache.delete(key);
+      }
+    });
   }
 
   if (browser.webRequest && browser.webRequest.onBeforeRequest) {
@@ -180,15 +205,18 @@
           return { cancel: true };
         }
 
-        const originHost = getHost(details.documentUrl || details.originUrl || "");
-        if (details.type !== "main_frame" && originHost && !sameRootSite(targetHost, originHost)) {
-          if (AD_URL_REGEX.test(url)) {
+        if (details.type !== "main_frame") {
+          const originHost = getHost(details.documentUrl || details.originUrl || "");
+          if (originHost && !sameRootSite(targetHost, originHost) && AD_URL_REGEX.test(url)) {
             return { cancel: true };
           }
         }
         return {};
       },
-      { urls: ["<all_urls>"] },
+      {
+        urls: ["<all_urls>"],
+        types: ["main_frame", "sub_frame", "script", "xmlhttprequest", "ping", "beacon", "object", "media", "other"]
+      },
       ["blocking"]
     );
   }
@@ -282,26 +310,29 @@
         const matched = isSniffableMediaResponse(details);
         if (!matched) return;
 
-        let tabUrl = details.documentUrl || details.originUrl || "";
-        let tabTitle = "";
-        let isPrivate = false;
-        if (typeof details.tabId === "number" && details.tabId >= 0 && browser.tabs && browser.tabs.get) {
-          try {
-            const tab = await browser.tabs.get(details.tabId);
-            if (tab) {
-              if (tab.url && (tab.url.startsWith("http://") || tab.url.startsWith("https://"))) {
-                tabUrl = tab.url;
-              }
-              tabTitle = tab.title || "";
-              isPrivate = Boolean(tab.incognito);
-            }
-          } catch (_) {}
+        // Fail closed: drop events whose tab identity/incognito status cannot be verified.
+        if (typeof details.tabId !== "number" || details.tabId < 0 || !browser.tabs || !browser.tabs.get) {
+          return;
         }
+        let tab;
+        try {
+          tab = await browser.tabs.get(details.tabId);
+        } catch (_) {
+          return;
+        }
+        if (!tab) return;
+
+        let tabUrl = details.documentUrl || details.originUrl || "";
+        if (tab.url && (tab.url.startsWith("http://") || tab.url.startsWith("https://"))) {
+          tabUrl = tab.url;
+        }
+        const tabTitle = tab.title || "";
+        const isPrivate = Boolean(tab.incognito);
 
         const frameUrl = details.documentUrl || details.originUrl || tabUrl;
         postNetworkMedia({
           type: "network_media",
-          tabNumericId: typeof details.tabId === "number" ? details.tabId : -1,
+          tabNumericId: details.tabId,
           url: matched.url,
           kind: matched.kind,
           title: tabTitle,

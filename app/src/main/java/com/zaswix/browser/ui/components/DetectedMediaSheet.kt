@@ -159,16 +159,6 @@ fun FloatingMediaDownloadButton(
         val animatedY by animateFloatAsState(targetValue = dragY, label = "media_fab_snap_y")
 
         val idleAlpha = if (isDragging || isExtracting) 1f else 0.72f
-        val spinTransition = rememberInfiniteTransition(label = "media_fab_spin")
-        val spinAngle by spinTransition.animateFloat(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 900, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "media_fab_spin_angle",
-        )
 
         Box(
             modifier = Modifier
@@ -222,6 +212,16 @@ fun FloatingMediaDownloadButton(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     if (isExtracting) {
+                        val spinTransition = rememberInfiniteTransition(label = "media_fab_spin")
+                        val spinAngle by spinTransition.animateFloat(
+                            initialValue = 0f,
+                            targetValue = 360f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(durationMillis = 900, easing = LinearEasing),
+                                repeatMode = RepeatMode.Restart,
+                            ),
+                            label = "media_fab_spin_angle",
+                        )
                         CircularProgressIndicator(
                             strokeWidth = 2.dp,
                             color = MaterialTheme.colorScheme.primary,

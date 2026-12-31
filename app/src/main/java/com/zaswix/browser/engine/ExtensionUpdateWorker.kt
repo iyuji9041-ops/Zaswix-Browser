@@ -63,10 +63,31 @@ class ExtensionUpdateWorker(
         // Headless background run: install a temporary fail-closed prompt delegate only if none is
         // registered so updates with new permissions never silently auto-approve in the background.
         val temporaryPromptDelegate = object : WebExtensionController.PromptDelegate {
+            override fun onInstallPromptRequest(
+                extension: WebExtension,
+                permissions: Array<String>,
+                origins: Array<String>,
+                dataCollectionPermissions: Array<String>,
+            ): GeckoResult<WebExtension.PermissionPromptResponse> =
+                GeckoResult.fromValue(
+                    WebExtension.PermissionPromptResponse(
+                        isPermissionsGranted = false,
+                        isPrivateModeGranted = false,
+                        isTechnicalAndInteractionDataGranted = false,
+                    ),
+                )
+
             override fun onUpdatePrompt(
                 extension: WebExtension,
                 newPermissions: Array<String>,
                 newOrigins: Array<String>,
+                dataCollectionPermissions: Array<String>,
+            ): GeckoResult<AllowOrDeny> = GeckoResult.fromValue(AllowOrDeny.DENY)
+
+            override fun onOptionalPrompt(
+                extension: WebExtension,
+                permissions: Array<String>,
+                origins: Array<String>,
                 dataCollectionPermissions: Array<String>,
             ): GeckoResult<AllowOrDeny> = GeckoResult.fromValue(AllowOrDeny.DENY)
         }

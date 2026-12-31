@@ -471,7 +471,9 @@ class MediaDetectionRepository(
         referer: String,
         cookie: String?,
     ): HeadProbeResult? {
+        if (!isSafePublicHttpUrl(initialUrl)) return null
         var currentUrl = initialUrl
+        var allowSensitiveHeaders = true
         repeat(MAX_REDIRECTS) {
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "HEAD"
@@ -480,8 +482,10 @@ class MediaDetectionRepository(
                 readTimeout = 8_000
                 setRequestProperty("Accept-Encoding", "identity")
                 if (userAgent.isNotBlank()) setRequestProperty("User-Agent", userAgent)
-                if (!cookie.isNullOrBlank()) setRequestProperty("Cookie", cookie)
-                if (referer.isNotBlank()) setRequestProperty("Referer", referer)
+                if (allowSensitiveHeaders) {
+                    if (!cookie.isNullOrBlank()) setRequestProperty("Cookie", cookie)
+                    if (referer.isNotBlank()) setRequestProperty("Referer", referer)
+                }
             }
             try {
                 val code = conn.responseCode
@@ -490,7 +494,12 @@ class MediaDetectionRepository(
                     if (loc.isNullOrEmpty()) {
                         return HeadProbeResult(currentUrl, code, "", -1L)
                     }
-                    currentUrl = URL(URL(currentUrl), loc).toString()
+                    val nextUrl = URL(URL(currentUrl), loc).toString()
+                    if (!isSafePublicHttpUrl(nextUrl)) return null
+                    if (!com.zaswix.browser.engine.DownloadForegroundService.shouldKeepSensitiveHeaders(initialUrl, nextUrl)) {
+                        allowSensitiveHeaders = false
+                    }
+                    currentUrl = nextUrl
                 } else {
                     val ct = conn.getHeaderField("Content-Type")?.substringBefore(';')?.trim().orEmpty()
                     val len = conn.contentLengthLong
@@ -509,7 +518,9 @@ class MediaDetectionRepository(
         referer: String,
         cookie: String?,
     ): String? {
+        if (!isSafePublicHttpUrl(initialUrl)) return null
         var currentUrl = initialUrl
+        var allowSensitiveHeaders = true
         repeat(MAX_REDIRECTS) {
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -518,15 +529,22 @@ class MediaDetectionRepository(
                 readTimeout = 12_000
                 setRequestProperty("Accept-Encoding", "identity")
                 if (userAgent.isNotBlank()) setRequestProperty("User-Agent", userAgent)
-                if (!cookie.isNullOrBlank()) setRequestProperty("Cookie", cookie)
-                if (referer.isNotBlank()) setRequestProperty("Referer", referer)
+                if (allowSensitiveHeaders) {
+                    if (!cookie.isNullOrBlank()) setRequestProperty("Cookie", cookie)
+                    if (referer.isNotBlank()) setRequestProperty("Referer", referer)
+                }
             }
             try {
                 val code = conn.responseCode
                 if (code in 300..399) {
                     val loc = conn.getHeaderField("Location")?.trim()
                     if (loc.isNullOrEmpty()) return null
-                    currentUrl = URL(URL(currentUrl), loc).toString()
+                    val nextUrl = URL(URL(currentUrl), loc).toString()
+                    if (!isSafePublicHttpUrl(nextUrl)) return null
+                    if (!com.zaswix.browser.engine.DownloadForegroundService.shouldKeepSensitiveHeaders(initialUrl, nextUrl)) {
+                        allowSensitiveHeaders = false
+                    }
+                    currentUrl = nextUrl
                 } else if (code in 200..299) {
                     return conn.inputStream.use { stream ->
                         val out = ByteArrayOutputStream()
@@ -563,6 +581,25 @@ class MediaDetectionRepository(
         fun isSupportedHttpUrl(url: String): Boolean {
             val lower = url.trim().lowercase()
             return lower.startsWith("http://") || lower.startsWith("https://")
+        }
+
+        internal fun isSafePublicHttpUrl(rawUrl: String): Boolean {
+            if (!isSupportedHttpUrl(rawUrl)) return false
+            val host = runCatching { java.net.URI(rawUrl.trim()).host?.lowercase()?.trim('[', ']') }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?: return false
+            if (host == "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return false
+            val isIpLiteral = host.all { it.isDigit() || it == '.' } || host.contains(':')
+            if (isIpLiteral) {
+                val addr = runCatching { java.net.InetAddress.getByName(host) }.getOrNull() ?: return false
+                if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
+                    addr.isSiteLocalAddress || addr.isMulticastAddress
+                ) {
+                    return false
+                }
+            }
+            return true
         }
 
         fun isAcceptableDirectFileSize(contentLength: Long): Boolean {
@@ -634,7 +671,10 @@ class MediaDetectionRepository(
                     if (!mediaType.equals("AUDIO", ignoreCase = true)) continue
                     val groupId = extractHlsAttribute(attrs, "GROUP-ID")?.takeIf { it.isNotBlank() } ?: continue
                     val rawUri = extractHlsAttribute(attrs, "URI")?.takeIf { it.isNotBlank() } ?: continue
-                    val resolvedAudioUri = runCatching { URL(URL(baseUrl), rawUri).toString() }.getOrNull() ?: continue
+                    val resolvedAudioUri = runCatching { URL(URL(baseUrl), rawUri).toString() }
+                        .getOrNull()
+                        ?.takeIf { isSupportedHttpUrl(it) }
+                        ?: continue
                     val isDefault = extractHlsAttribute(attrs, "DEFAULT").equals("YES", ignoreCase = true)
                     val alreadyDefault = defaultAudioByGroup[groupId] == true
                     if (!audioUrlByGroup.containsKey(groupId) || (isDefault && !alreadyDefault)) {
@@ -650,7 +690,9 @@ class MediaDetectionRepository(
                     if (line.startsWith("#EXT-X-STREAM-INF:", ignoreCase = true)) {
                         pendingInfo = line.substringAfter(':', "")
                     } else if (!line.startsWith("#") && pendingInfo != null) {
-                        val variantUrl = runCatching { URL(URL(baseUrl), line).toString() }.getOrNull()
+                        val variantUrl = runCatching { URL(URL(baseUrl), line).toString() }
+                            .getOrNull()
+                            ?.takeIf { isSupportedHttpUrl(it) }
                         if (variantUrl != null) {
                             val bandwidth = Regex("BANDWIDTH=(\\d+)", RegexOption.IGNORE_CASE)
                                 .find(pendingInfo)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: -1L

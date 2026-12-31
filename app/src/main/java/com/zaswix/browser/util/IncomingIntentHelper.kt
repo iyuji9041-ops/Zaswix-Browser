@@ -29,11 +29,14 @@ object IncomingIntentHelper {
         return when (intent.action) {
             Intent.ACTION_VIEW -> {
                 val rawUri = intent.dataString?.trim().orEmpty()
-                if (!isAllowedExternalUri(rawUri, ownPackageName)) return null
-                val isWebApp = intent.getBooleanExtra(WebAppShortcutHelper.EXTRA_WEBAPP_MODE, false)
-                val appTitle = intent.getStringExtra(WebAppShortcutHelper.EXTRA_WEBAPP_TITLE).orEmpty()
+                val sanitized = rawUri.replace(Regex("[\\u0000-\\u001F]"), "")
+                if (!isAllowedExternalUri(sanitized, ownPackageName)) return null
+                val isWebApp = intent.getBooleanExtra(WebAppShortcutHelper.EXTRA_WEBAPP_MODE, false) &&
+                    (sanitized.startsWith("https://", ignoreCase = true) || sanitized.startsWith("http://", ignoreCase = true))
+                val realHost = extractAuthority(sanitized).substringAfter('@').substringBefore(':')
+                val appTitle = if (isWebApp) realHost else ""
                 IncomingIntentAction(
-                    url = rawUri,
+                    url = sanitized,
                     standaloneWebApp = isWebApp,
                     appTitle = appTitle,
                 )
@@ -82,7 +85,8 @@ object IncomingIntentHelper {
         if (schemeMatch != null) {
             // Explicit URI scheme present: validate strictly so javascript:, file:, and external
             // content: URIs can never be loaded via ACTION_SEND or ACTION_WEB_SEARCH.
-            return if (isAllowedExternalUri(trimmed, ownPackageName)) trimmed else null
+            val sanitized = trimmed.replace(Regex("[\\u0000-\\u001F]"), "")
+            return if (isAllowedExternalUri(sanitized, ownPackageName)) sanitized else null
         }
 
         if (!preferSearch && !trimmed.contains(" ") && OmniboxInputParser.isLikelyUrl(trimmed)) {
@@ -93,14 +97,14 @@ object IncomingIntentHelper {
     }
 
     /**
-     * Allows only http:, https:, and content: URIs served by Zaswix's own FileProvider.
+     * Allows only http:, https:, and non-private content: URIs served by Zaswix's own FileProvider.
      * Rejects javascript:, file:, data:, and external content: providers to prevent local file/XSS leaks.
      */
     fun isAllowedExternalUri(rawUri: String, ownPackageName: String): Boolean {
         val cleaned = rawUri.trim()
         if (cleaned.isEmpty()) return false
 
-        val noControl = cleaned.replace(Regex("[\\u0000-\\u001F]"), "")
+        val noControl = cleaned.replace(Regex("[\\u0000-\\u0020]"), "")
         val scheme = SCHEME_PREFIX_REGEX.matchEntire(noControl)?.groupValues?.getOrNull(1)?.lowercase()
             ?: return false
 
@@ -108,13 +112,16 @@ object IncomingIntentHelper {
             "http", "https" -> {
                 val authority = extractAuthority(noControl)
                 val host = authority.substringAfter('@').substringBefore(':')
-                host.isNotBlank()
+                host.isNotBlank() && !host.contains('\\')
             }
 
             "content" -> {
                 val authority = extractAuthority(noControl)
                 val expectedAuthority = "$ownPackageName.fileprovider"
-                authority.equals(expectedAuthority, ignoreCase = true)
+                val path = runCatching { URI(noControl).path.orEmpty() }.getOrDefault("")
+                authority.equals(expectedAuthority, ignoreCase = true) &&
+                    !path.contains("/private_downloads/", ignoreCase = true) &&
+                    !path.contains("..")
             }
 
             // Explicitly reject javascript:, file:, data:, view-source:, etc. from external intents.
@@ -129,6 +136,7 @@ object IncomingIntentHelper {
         if (afterScheme.isEmpty()) return ""
         return afterScheme
             .substringBefore('/')
+            .substringBefore('\\')
             .substringBefore('?')
             .substringBefore('#')
     }

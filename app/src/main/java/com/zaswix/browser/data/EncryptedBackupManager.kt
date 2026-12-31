@@ -78,8 +78,11 @@ object EncryptedBackupManager {
             }
             val bookmarks = bookmarkRepository.snapshotBookmarks()
             val prefs = preferencesStore.preferencesFlow.first()
-            val logins = if (includePasswords && passwordVault.vaultState.value != VaultState.UNREADABLE) {
+            val logins = if (includePasswords) {
                 passwordVault.loadAll()
+                if (passwordVault.vaultState.value == VaultState.UNREADABLE) {
+                    throw InvalidBackupException("Password vault is unreadable")
+                }
                 passwordVault.logins.value
             } else {
                 emptyList()

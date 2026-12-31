@@ -1550,8 +1550,10 @@ private fun FenixDownloadRowCard(
                         }
                     }
                     DownloadState.Status.FAILED, DownloadState.Status.CANCELLED -> {
-                        IconButton(onClick = onRetry) {
-                            Icon(Icons.Rounded.Refresh, stringResource(R.string.cd_retry_download), tint = FenixAccentVioletSoft)
+                        if (!state.private) {
+                            IconButton(onClick = onRetry) {
+                                Icon(Icons.Rounded.Refresh, stringResource(R.string.cd_retry_download), tint = FenixAccentVioletSoft)
+                            }
                         }
                         IconButton(onClick = onRemove) {
                             Icon(Icons.Rounded.DeleteOutline, stringResource(R.string.cd_delete_download), tint = FenixTextSecondary)
@@ -1719,7 +1721,11 @@ fun FenixTabsScreen(
                                     isSearchingTabs = false
                                 },
                             ) {
-                                Icon(Icons.Rounded.Close, contentDescription = null, tint = FenixTextSecondary)
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = stringResource(R.string.cd_clear_url),
+                                    tint = FenixTextSecondary,
+                                )
                             }
                         },
                         colors = OutlinedTextFieldDefaults.colors(
